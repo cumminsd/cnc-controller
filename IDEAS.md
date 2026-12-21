@@ -83,3 +83,18 @@ An all-in-one desktop and shop-floor application that imports source files, gene
 - **4th-Axis Rotary:** Centerline/surface zeroing, indexed (`3+1`) jobs, rotary wrapping, and `G93` inverse-time feed support.
 - **Advanced CAM Helpers:** Built-in Feeds & Speeds / chipload advisor, Dogbone/T-Bone joinery fillets, V-carve flat-clearing + inlay mode, double-sided machining with alignment pins, and oversized job tiling.
 - **Shop Utilities:** Built-in wizards for spoilboard surfacing, wasteboard hole grids, steps/mm calibration, perimeter bounds tracing ("Trace Perimeter"), pre/post-job hooks, and job/bit runtime logging.
+
+---
+
+## 6. Distribution, Packaging & OTA Updates
+
+- **OTA Self-Update via GitHub Releases:**
+  - Check GitHub Releases for newer versions, download the matching OS/architecture asset, verify checksums, and apply the update in-place without requiring manual package reinstalls.
+  - **Shop-Floor Safety Guard:** Block or defer applying updates while a machine is connected or a job is running.
+  - Support both **Wails desktop** self-update and **headless Raspberry Pi** daemon updates (binary swap + service restart).
+- **Complete Installers & Branding Artifacts:**
+  - Application icons (`.png`, `.ico`, `.icns`) and splash/UI assets.
+  - Platform-native packaging:
+    - **Windows:** Installer (NSIS/MSI) with Start Menu shortcuts and uninstaller.
+    - **macOS:** `.app` bundle and `.dmg` image.
+    - **Linux / Raspberry Pi:** `.deb` / `.AppImage`, `.desktop` launcher entry, and `systemd` service + Chromium kiosk setup scripts for dedicated shop controllers.
