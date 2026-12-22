@@ -1,0 +1,39 @@
+name: Bug Report
+description: Report a bug in CAM, the 3D Simulator, or the Machine Controller
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: Describe the bug
+      description: A clear description of what happened vs. what you expected.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - CAM / G-Code Generator
+        - 3D Simulator
+        - Machine Controller / Streamer
+        - UI / Kiosk
+        - Packaging / OTA Update
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS, Hardware, & Firmware
+      description: "e.g., Raspberry Pi 4 (Bookworm ARM64), grblHAL 1.1f via TCP/Telnet"
+      placeholder: "OS / Architecture, GRBL or grblHAL version, USB Serial or Network"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Steps to reproduce
+      description: Include steps and, if relevant, a minimal SVG/DXF/G-code snippet.
+    validations:
+      required: true
