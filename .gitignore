@@ -18,7 +18,6 @@ coverage.txt
 
 # Node / Frontend
 node_modules/
-frontend/dist/
 frontend/.vite/
 
 # OS & Editors

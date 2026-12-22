@@ -29,6 +29,7 @@ tasks:
     desc: Run short fuzz smoke checks on geometry and parser packages
     cmds:
       - go test -fuzz=Fuzz -fuzztime=5s ./internal/geometry/clipper2/...
+      - go test -fuzz=Fuzz -fuzztime=5s ./internal/gcode/...
 
   release:
     desc: Trigger GitHub Actions release workflow from a clean, up-to-date main branch
