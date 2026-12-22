@@ -1,0 +1,239 @@
+package controller_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cumminsd/cnc-controller/internal/controller"
+	"github.com/cumminsd/cnc-controller/internal/machine"
+)
+
+// fakeGrblTransport implements controller.Transport backed by an in-memory
+// GRBL simulator enforcing the 128-byte RX buffer and real-time commands.
+type fakeGrblTransport struct {
+	mu           sync.Mutex
+	rxBufBytes   int
+	maxRXBytes   int
+	overflowed   bool
+	inQueue      []string
+	outPipeR     *io.PipeReader
+	outPipeW     *io.PipeWriter
+	linePartial  bytes.Buffer
+	injectError  map[string]string
+	injectAlarm  map[string]int
+	sentCommands []string
+	closed       bool
+}
+
+func newFakeGrbl() *fakeGrblTransport {
+	pr, pw := io.Pipe()
+	return &fakeGrblTransport{
+		maxRXBytes:  128,
+		outPipeR:    pr,
+		outPipeW:    pw,
+		injectError: make(map[string]string),
+		injectAlarm: make(map[string]int),
+	}
+}
+
+func (f *fakeGrblTransport) Read(p []byte) (int, error) {
+	return f.outPipeR.Read(p)
+}
+
+func (f *fakeGrblTransport) Write(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.closed {
+		return 0, io.ErrClosedPipe
+	}
+
+	for _, b := range p {
+		switch b {
+		case controller.CmdStatusReport:
+			_, _ = f.outPipeW.Write([]byte("<Idle|MPos:0.000,0.000,0.000|FS:0,0>\n"))
+			continue
+		case controller.CmdSoftReset:
+			f.rxBufBytes = 0
+			f.inQueue = nil
+			f.linePartial.Reset()
+			_, _ = f.outPipeW.Write([]byte("\nGrbl 1.1h ['$' for help]\n"))
+			continue
+		case controller.CmdFeedHold, controller.CmdCycleStart:
+			continue
+		}
+
+		f.linePartial.WriteByte(b)
+		f.rxBufBytes++
+		if f.rxBufBytes > f.maxRXBytes {
+			f.overflowed = true
+			_, _ = f.outPipeW.Write([]byte("error:11\n"))
+			return len(p), nil
+		}
+
+		if b == '\n' {
+			line := strings.TrimSpace(f.linePartial.String())
+			lineBytes := f.linePartial.Len()
+			f.linePartial.Reset()
+			f.sentCommands = append(f.sentCommands, line)
+
+			// Simulate asynchronous execution + ok/error/alarm response.
+			go func(cmd string, n int) {
+				time.Sleep(1 * time.Millisecond)
+				f.mu.Lock()
+				if f.closed {
+					f.mu.Unlock()
+					return
+				}
+				f.rxBufBytes -= n
+				if f.rxBufBytes < 0 {
+					f.rxBufBytes = 0
+				}
+				if errCode, ok := f.injectError[cmd]; ok {
+					_, _ = f.outPipeW.Write([]byte(errCode + "\n"))
+					f.mu.Unlock()
+					return
+				}
+				if alarmCode, ok := f.injectAlarm[cmd]; ok {
+					_, _ = f.outPipeW.Write([]byte(fmt.Sprintf("ALARM:%d\n", alarmCode)))
+					f.mu.Unlock()
+					return
+				}
+				_, _ = f.outPipeW.Write([]byte("ok\n"))
+				f.mu.Unlock()
+			}(line, lineBytes)
+		}
+	}
+	return len(p), nil
+}
+
+func (f *fakeGrblTransport) Close() error {
+	f.mu.Lock()
+	f.closed = true
+	f.mu.Unlock()
+	_ = f.outPipeW.Close()
+	return f.outPipeR.Close()
+}
+
+func TestSessionLockExclusivity(t *testing.T) {
+	lock := controller.NewSessionLock()
+	if err := lock.Acquire("win-1"); err != nil {
+		t.Fatalf("win-1 Acquire() failed: %v", err)
+	}
+	if err := lock.Acquire("win-2"); err == nil {
+		t.Fatal("expected win-2 Acquire() to fail while win-1 holds lock")
+	}
+	if err := lock.Require("win-2"); err == nil {
+		t.Fatal("expected Require(win-2) to fail")
+	}
+	if err := lock.Require("win-1"); err != nil {
+		t.Fatalf("Require(win-1) failed: %v", err)
+	}
+	if err := lock.Release("win-1"); err != nil {
+		t.Fatalf("Release(win-1) failed: %v", err)
+	}
+	if err := lock.Acquire("win-2"); err != nil {
+		t.Fatalf("win-2 Acquire() after release failed: %v", err)
+	}
+}
+
+func TestStreamJobRespects128ByteBufferAndM6(t *testing.T) {
+	fake := newFakeGrbl()
+	defer fake.Close()
+
+	ctrl := controller.New(fake)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	if err := ctrl.AcquireLock("session-1"); err != nil {
+		t.Fatalf("AcquireLock: %v", err)
+	}
+	ctrl.Start(ctx)
+
+	var lines []string
+	for i := 0; i < 40; i++ {
+		if i == 15 {
+			lines = append(lines, "T2 M6")
+			continue
+		}
+		lines = append(lines, fmt.Sprintf("G1 X%.3f Y%.3f F1000", float64(i)*1.5, float64(i)*0.5))
+	}
+
+	toolChanges := make(chan int, 1)
+	ctrl.OnEvent(func(ev controller.Event) {
+		if ev.Type == controller.EventToolChange {
+			toolChanges <- ev.ToolNumber
+		}
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		done <- ctrl.StreamLines(ctx, "session-1", lines)
+	}()
+
+	select {
+	case tool := <-toolChanges:
+		if tool != 2 {
+			t.Fatalf("tool change tool = %d, want 2", tool)
+		}
+		if err := ctrl.ResumeToolChange("session-1"); err != nil {
+			t.Fatalf("ResumeToolChange: %v", err)
+		}
+	case err := <-done:
+		t.Fatalf("stream finished before M6 tool change: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for M6 tool change")
+	}
+
+	if err := <-done; err != nil {
+		t.Fatalf("StreamLines() failed: %v", err)
+	}
+
+	fake.mu.Lock()
+	overflowed := fake.overflowed
+	cmds := append([]string(nil), fake.sentCommands...)
+	fake.mu.Unlock()
+
+	if overflowed {
+		t.Fatal("GRBL 128-byte RX buffer overflowed!")
+	}
+	for _, cmd := range cmds {
+		if strings.Contains(cmd, "M6") {
+			t.Fatalf("M6 should be intercepted by streamer, not sent to GRBL: %q", cmd)
+		}
+	}
+	if len(cmds) != 39 {
+		t.Fatalf("sent %d commands, want 39", len(cmds))
+	}
+}
+
+func TestStreamHaltsOnAlarmAndSoftReset(t *testing.T) {
+	fake := newFakeGrbl()
+	defer fake.Close()
+	fake.injectAlarm["G1 X100"] = 2
+
+	ctrl := controller.New(fake)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	_ = ctrl.AcquireLock("s1")
+	ctrl.Start(ctx)
+
+	err := ctrl.StreamLines(ctx, "s1", []string{"G0 X0", "G1 X100", "G1 X200"})
+	if err == nil {
+		t.Fatal("expected StreamLines to fail on ALARM:2")
+	}
+	if ctrl.State().Status != machine.StatusAlarm {
+		t.Fatalf("State().Status = %v, want Alarm", ctrl.State().Status)
+	}
+	if err := ctrl.SoftReset("s1"); err != nil {
+		t.Fatalf("SoftReset: %v", err)
+	}
+	_ = bufio.NewReader
+}

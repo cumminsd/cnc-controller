@@ -1,0 +1,312 @@
+package controller
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+
+	"github.com/cumminsd/cnc-controller/internal/machine"
+)
+
+const grblRXBufferBytes = 128
+
+// EventType identifies asynchronous controller events sent to UI subscribers.
+type EventType string
+
+const (
+	EventStatus     EventType = "status"
+	EventToolChange EventType = "tool_change"
+	EventAlarm      EventType = "alarm"
+	EventError      EventType = "error"
+	EventConsole    EventType = "console"
+)
+
+// Event represents a state change, alarm, or tool-change prompt.
+type Event struct {
+	Type       EventType     `json:"type"`
+	State      machine.State `json:"state,omitempty"`
+	ToolNumber int           `json:"toolNumber,omitempty"`
+	Code       int           `json:"code,omitempty"`
+	Message    string        `json:"message,omitempty"`
+}
+
+// Controller manages GRBL/grblHAL communication, streaming, and machine state.
+type Controller struct {
+	transport Transport
+	lock      *SessionLock
+
+	mu         sync.Mutex
+	state      machine.State
+	settings   map[int]float64
+	listeners  []func(Event)
+	started    bool
+	ackCh      chan ackResult
+	resumeM6Ch chan struct{}
+	waitingM6  bool
+}
+
+type ackResult struct {
+	err error
+}
+
+var toolNumberPattern = regexp.MustCompile(`(?i)\bT(\d+)\b`)
+var m6Pattern = regexp.MustCompile(`(?i)\bM0*6\b`)
+
+// New creates a Controller wrapping the injected Transport.
+func New(transport Transport) *Controller {
+	return &Controller{
+		transport: transport,
+		lock:      NewSessionLock(),
+		state: machine.State{
+			Status:   machine.StatusIdle,
+			HeadType: machine.HeadSpindle,
+		},
+		settings:   make(map[int]float64),
+		ackCh:      make(chan ackResult, 64),
+		resumeM6Ch: make(chan struct{}, 1),
+	}
+}
+
+// AcquireLock acquires the exclusive machine control lock for sessionID.
+func (c *Controller) AcquireLock(sessionID string) error {
+	return c.lock.Acquire(sessionID)
+}
+
+// ReleaseLock releases the exclusive machine control lock for sessionID.
+func (c *Controller) ReleaseLock(sessionID string) error {
+	return c.lock.Release(sessionID)
+}
+
+// OnEvent registers a callback for controller events.
+func (c *Controller) OnEvent(fn func(Event)) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.listeners = append(c.listeners, fn)
+}
+
+// State returns a thread-safe snapshot of the current machine state.
+func (c *Controller) State() machine.State {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state
+}
+
+// Start begins reading responses from the transport until ctx is canceled.
+func (c *Controller) Start(ctx context.Context) {
+	c.mu.Lock()
+	if c.started {
+		c.mu.Unlock()
+		return
+	}
+	c.started = true
+	c.mu.Unlock()
+
+	go c.readLoop(ctx)
+}
+
+func (c *Controller) emit(ev Event) {
+	c.mu.Lock()
+	listeners := append([]func(Event){}, c.listeners...)
+	c.mu.Unlock()
+	for _, fn := range listeners {
+		fn(ev)
+	}
+}
+
+func (c *Controller) readLoop(ctx context.Context) {
+	scanner := bufio.NewScanner(c.transport)
+	for scanner.Scan() {
+		select {
+		case <-ctx.Done():
+			return
+		default:
+		}
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" {
+			continue
+		}
+		c.handleLine(line)
+	}
+}
+
+func (c *Controller) handleLine(line string) {
+	switch {
+	case line == "ok":
+		select {
+		case c.ackCh <- ackResult{}:
+		default:
+		}
+	case strings.HasPrefix(line, "error:"):
+		code, _ := strconv.Atoi(strings.TrimPrefix(line, "error:"))
+		msg := DescribeError(code)
+		err := fmt.Errorf("error:%d (%s)", code, msg)
+		c.emit(Event{Type: EventError, Code: code, Message: msg})
+		select {
+		case c.ackCh <- ackResult{err: err}:
+		default:
+		}
+	case strings.HasPrefix(line, "ALARM:"):
+		code, _ := strconv.Atoi(strings.TrimPrefix(line, "ALARM:"))
+		msg := DescribeAlarm(code)
+		c.mu.Lock()
+		c.state.Status = machine.StatusAlarm
+		c.state.AlarmCode = code
+		st := c.state
+		c.mu.Unlock()
+		c.emit(Event{Type: EventAlarm, State: st, Code: code, Message: msg})
+		select {
+		case c.ackCh <- ackResult{err: fmt.Errorf("ALARM:%d (%s)", code, msg)}:
+		default:
+		}
+	case strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">"):
+		if rep, err := ParseStatusReport(line); err == nil {
+			c.mu.Lock()
+			c.state.Status = rep.Status
+			if rep.HasWCO {
+				c.state.WCO = rep.WCO
+			}
+			if rep.HasMPos {
+				c.state.MPos = rep.MPos
+				c.state.WPos = machine.MachineToWork(rep.MPos, c.state.WCO)
+			} else if rep.HasWPos {
+				c.state.WPos = rep.WPos
+				c.state.MPos = machine.WorkToMachine(rep.WPos, c.state.WCO)
+			}
+			c.state.FeedRate = rep.FeedRate
+			c.state.SpindleRPM = rep.SpindleRPM
+			st := c.state
+			c.mu.Unlock()
+			c.emit(Event{Type: EventStatus, State: st})
+		}
+	default:
+		if id, val, ok := ParseSetting(line); ok {
+			c.mu.Lock()
+			c.settings[id] = val
+			c.mu.Unlock()
+		}
+		c.emit(Event{Type: EventConsole, Message: line})
+	}
+}
+
+// SendRealtime sends a single-byte real-time command (?, !, ~, 0x18, overrides).
+func (c *Controller) SendRealtime(sessionID string, cmd byte) error {
+	if cmd != CmdStatusReport {
+		if err := c.lock.Require(sessionID); err != nil {
+			return err
+		}
+	}
+	_, err := c.transport.Write([]byte{cmd})
+	return err
+}
+
+// SoftReset immediately sends GRBL soft-reset (0x18).
+func (c *Controller) SoftReset(sessionID string) error {
+	return c.SendRealtime(sessionID, CmdSoftReset)
+}
+
+// ResumeToolChange unblocks a stream paused at an M6 tool change.
+func (c *Controller) ResumeToolChange(sessionID string) error {
+	if err := c.lock.Require(sessionID); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	waiting := c.waitingM6
+	c.mu.Unlock()
+	if !waiting {
+		return fmt.Errorf("controller is not waiting for a tool change")
+	}
+	select {
+	case c.resumeM6Ch <- struct{}{}:
+	default:
+	}
+	return nil
+}
+
+// StreamLines streams G-code lines using GRBL's 128-byte character-counting protocol.
+func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []string) error {
+	if err := c.lock.Require(sessionID); err != nil {
+		return err
+	}
+
+	var inFlight []int
+	buffered := 0
+
+	drainOne := func() error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case res := <-c.ackCh:
+			if len(inFlight) > 0 {
+				buffered -= inFlight[0]
+				inFlight = inFlight[1:]
+			}
+			return res.err
+		}
+	}
+
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || line == "%" {
+			continue
+		}
+
+		// Intercept M6 tool changes so GRBL does not error on unsupported M6.
+		if m6Pattern.MatchString(line) {
+			for len(inFlight) > 0 {
+				if err := drainOne(); err != nil {
+					return err
+				}
+			}
+			toolNum := c.State().ToolNumber
+			if m := toolNumberPattern.FindStringSubmatch(line); len(m) == 2 {
+				if n, err := strconv.Atoi(m[1]); err == nil {
+					toolNum = n
+				}
+			}
+			c.mu.Lock()
+			c.state.ToolNumber = toolNum
+			c.waitingM6 = true
+			st := c.state
+			c.mu.Unlock()
+
+			c.emit(Event{Type: EventToolChange, State: st, ToolNumber: toolNum})
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-c.resumeM6Ch:
+				c.mu.Lock()
+				c.waitingM6 = false
+				c.mu.Unlock()
+			}
+			continue
+		}
+
+		payload := line + "\n"
+		if len(payload) > grblRXBufferBytes {
+			return fmt.Errorf("line exceeds GRBL %d-byte RX buffer (%d bytes): %q", grblRXBufferBytes, len(payload), line)
+		}
+
+		for buffered+len(payload) > grblRXBufferBytes {
+			if err := drainOne(); err != nil {
+				return err
+			}
+		}
+
+		if _, err := c.transport.Write([]byte(payload)); err != nil {
+			return fmt.Errorf("write gcode line: %w", err)
+		}
+		inFlight = append(inFlight, len(payload))
+		buffered += len(payload)
+	}
+
+	for len(inFlight) > 0 {
+		if err := drainOne(); err != nil {
+			return err
+		}
+	}
+	return nil
+}
