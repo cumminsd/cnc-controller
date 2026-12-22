@@ -1,23 +1,44 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/cumminsd/cnc-controller/internal/controller"
+	"github.com/cumminsd/cnc-controller/internal/gcode"
+	"github.com/cumminsd/cnc-controller/internal/machine"
+	"github.com/cumminsd/cnc-controller/internal/sim"
 )
 
 // Config holds required dependencies for the embedded HTTP/WebSocket server.
 type Config struct {
-	Addr    string
-	Version string
-	Assets  fs.FS
+	Addr       string
+	Version    string
+	Assets     fs.FS
+	ListPorts  func() ([]string, error)
+	DialSerial func(port string, baud int) (controller.Transport, error)
+	DialTCP    func(addr string, timeout time.Duration) (controller.Transport, error)
 }
 
-// Server serves the CNC controller API and static web UI.
+// Server serves the CNC controller REST/WebSocket API and static web UI.
 type Server struct {
 	cfg Config
 	mux *http.ServeMux
+
+	mu        sync.Mutex
+	ctrl      *controller.Controller
+	transport controller.Transport
+	cancel    context.CancelFunc
+
+	wsMu    sync.Mutex
+	clients map[*websocket.Conn]struct{}
 }
 
 // New validates Config and constructs a Server.
@@ -32,17 +53,26 @@ func New(cfg Config) (*Server, error) {
 		return nil, fmt.Errorf("server static assets fs is required")
 	}
 
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{
-			"status":  "ok",
-			"version": cfg.Version,
-		})
-	})
-	mux.Handle("GET /", http.FileServerFS(cfg.Assets))
+	s := &Server{
+		cfg:     cfg,
+		mux:     http.NewServeMux(),
+		clients: make(map[*websocket.Conn]struct{}),
+	}
+	s.registerRoutes()
+	return s, nil
+}
 
-	return &Server{cfg: cfg, mux: mux}, nil
+func (s *Server) registerRoutes() {
+	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/ports", s.handlePorts)
+	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
+	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
+	s.mux.HandleFunc("POST /api/machine/disconnect", s.handleDisconnect)
+	s.mux.HandleFunc("POST /api/machine/realtime", s.handleRealtime)
+	s.mux.HandleFunc("POST /api/machine/jog", s.handleJog)
+	s.mux.HandleFunc("POST /api/machine/stream", s.handleStream)
+	s.mux.HandleFunc("GET /ws", s.handleWS)
+	s.mux.Handle("GET /", http.FileServerFS(s.cfg.Assets))
 }
 
 // Handler returns the configured HTTP handler.
@@ -53,4 +83,297 @@ func (s *Server) Handler() http.Handler {
 // ListenAndServe starts the HTTP server on the configured address.
 func (s *Server) ListenAndServe() error {
 	return http.ListenAndServe(s.cfg.Addr, s.mux)
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{
+		"status":  "ok",
+		"version": s.cfg.Version,
+	})
+}
+
+func (s *Server) handlePorts(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.ListPorts == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ports": []string{}})
+		return
+	}
+	ports, err := s.cfg.ListPorts()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ports": ports})
+}
+
+type parseRequest struct {
+	GCode        string         `json:"gcode"`
+	Stock        sim.Stock      `json:"stock"`
+	ToolRadiusMM float64        `json:"toolRadiusMm"`
+	Limits       machine.Limits `json:"limits"`
+	WCO          machine.Axes   `json:"wco"`
+}
+
+func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
+	var req parseRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
+		return
+	}
+	prog, err := gcode.Parse(strings.NewReader(req.GCode))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Stock.WidthX <= 0 {
+		req.Stock = sim.Stock{WidthX: 200, DepthY: 200, HeightZ: 15, ResolutionMM: 1.0}
+	}
+	if req.ToolRadiusMM <= 0 {
+		req.ToolRadiusMM = 3.175
+	}
+	simRes, err := sim.Simulate(prog, req.Stock, req.ToolRadiusMM)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	boundsOK := true
+	boundsErr := ""
+	if err := gcode.CheckBounds(prog, req.Limits, req.WCO); err != nil {
+		boundsOK = false
+		boundsErr = err.Error()
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"program":     prog,
+		"simulation":  simRes,
+		"boundsOk":    boundsOK,
+		"boundsError": boundsErr,
+	})
+}
+
+type connectRequest struct {
+	SessionID string `json:"sessionId"`
+	Kind      string `json:"kind"` // "serial" or "tcp"
+	Target    string `json:"target"`
+	BaudRate  int    `json:"baudRate"`
+}
+
+func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
+	var req connectRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.SessionID == "" {
+		writeErr(w, http.StatusBadRequest, "sessionId is required")
+		return
+	}
+
+	var (
+		tr  controller.Transport
+		err error
+	)
+	switch req.Kind {
+	case "tcp":
+		if s.cfg.DialTCP == nil {
+			writeErr(w, http.StatusNotImplemented, "TCP transport not configured")
+			return
+		}
+		tr, err = s.cfg.DialTCP(req.Target, 5*time.Second)
+	default:
+		if s.cfg.DialSerial == nil {
+			writeErr(w, http.StatusNotImplemented, "Serial transport not configured")
+			return
+		}
+		if req.BaudRate <= 0 {
+			req.BaudRate = 115200
+		}
+		tr, err = s.cfg.DialSerial(req.Target, req.BaudRate)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+
+	s.mu.Lock()
+	if s.ctrl != nil {
+		s.mu.Unlock()
+		_ = tr.Close()
+		writeErr(w, http.StatusConflict, "machine is already connected")
+		return
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	ctrl := controller.New(tr)
+	if err := ctrl.AcquireLock(req.SessionID); err != nil {
+		cancel()
+		_ = tr.Close()
+		s.mu.Unlock()
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	ctrl.OnEvent(s.broadcastEvent)
+	ctrl.Start(ctx)
+
+	s.ctrl = ctrl
+	s.transport = tr
+	s.cancel = cancel
+	s.mu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{"connected": true, "state": ctrl.State()})
+}
+
+func (s *Server) handleDisconnect(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.transport != nil {
+		_ = s.transport.Close()
+	}
+	s.ctrl = nil
+	s.transport = nil
+	s.cancel = nil
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"connected": false})
+}
+
+func (s *Server) activeController() *controller.Controller {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ctrl
+}
+
+func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+		Cmd       string `json:"cmd"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Cmd) == 0 {
+		writeErr(w, http.StatusBadRequest, "sessionId and cmd are required")
+		return
+	}
+	var b byte
+	switch req.Cmd {
+	case "reset":
+		b = controller.CmdSoftReset
+	case "?", "!", "~":
+		b = req.Cmd[0]
+	default:
+		writeErr(w, http.StatusBadRequest, "unsupported realtime command")
+		return
+	}
+	if err := ctrl.SendRealtime(req.SessionID, b); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleJog(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string  `json:"sessionId"`
+		X         float64 `json:"x"`
+		Y         float64 `json:"y"`
+		Z         float64 `json:"z"`
+		A         float64 `json:"a"`
+		Feed      float64 `json:"feed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.Feed <= 0 {
+		req.Feed = 1000
+	}
+	line := fmt.Sprintf("$J=G91 G21 X%.3f Y%.3f Z%.3f A%.3f F%.1f", req.X, req.Y, req.Z, req.A, req.Feed)
+	if err := ctrl.StreamLines(r.Context(), req.SessionID, []string{line}); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string   `json:"sessionId"`
+		Lines     []string `json:"lines"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Lines) == 0 {
+		writeErr(w, http.StatusBadRequest, "sessionId and lines are required")
+		return
+	}
+	go func() {
+		if err := ctrl.StreamLines(context.Background(), req.SessionID, req.Lines); err != nil {
+			s.broadcastEvent(controller.Event{Type: controller.EventError, Message: err.Error()})
+		}
+	}()
+	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	if err != nil {
+		return
+	}
+	s.wsMu.Lock()
+	s.clients[conn] = struct{}{}
+	s.wsMu.Unlock()
+
+	defer func() {
+		s.wsMu.Lock()
+		delete(s.clients, conn)
+		s.wsMu.Unlock()
+		_ = conn.CloseNow()
+	}()
+
+	for {
+		if _, _, err := conn.Read(r.Context()); err != nil {
+			return
+		}
+	}
+}
+
+func (s *Server) broadcastEvent(ev controller.Event) {
+	payload, err := json.Marshal(ev)
+	if err != nil {
+		return
+	}
+	s.wsMu.Lock()
+	conns := make([]*websocket.Conn, 0, len(s.clients))
+	for c := range s.clients {
+		conns = append(conns, c)
+	}
+	s.wsMu.Unlock()
+
+	for _, c := range conns {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		_ = c.Write(ctx, websocket.MessageText, payload)
+		cancel()
+	}
+}
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(code)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeErr(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
 }

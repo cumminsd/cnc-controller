@@ -13,14 +13,22 @@ tasks:
     cmds:
       - task --list
 
+  frontend:build:
+    desc: Typecheck and bundle the TypeScript + Three.js frontend into frontend/dist
+    dir: frontend
+    cmds:
+      - npm run build
+
   build:
     desc: Build the CNC controller binary with injected BUILD_VERSION
+    deps: [frontend:build]
     cmds:
       - mkdir -p bin
       - go build -ldflags "{{.LDFLAGS}}" -o bin/cnc-controller ./cmd/cnc-controller
 
   test:
-    desc: Run the full test suite (unit, integration, race, and vet)
+    desc: Run the full test suite (frontend typecheck/build, go vet, and race tests)
+    deps: [frontend:build]
     cmds:
       - go vet ./...
       - go test -race -ldflags "{{.LDFLAGS}}" ./...

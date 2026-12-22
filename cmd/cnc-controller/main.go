@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/cumminsd/cnc-controller/frontend"
+	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/server"
 	"github.com/cumminsd/cnc-controller/internal/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,9 +29,12 @@ func main() {
 	}
 
 	srv, err := server.New(server.Config{
-		Addr:    *addr,
-		Version: ver,
-		Assets:  assets,
+		Addr:       *addr,
+		Version:    ver,
+		Assets:     assets,
+		ListPorts:  controller.ListSerialPorts,
+		DialSerial: controller.OpenSerial,
+		DialTCP:    controller.OpenTCP,
 	})
 	if err != nil {
 		log.Fatalf("failed to initialize server: %v", err)
