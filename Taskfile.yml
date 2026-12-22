@@ -1,0 +1,43 @@
+version: '3'
+
+vars:
+  RAW_VERSION:
+    sh: tr -d '[:space:]' < VERSION
+  BUILD_VERSION: '{{if eq .RELEASE "true"}}{{.RAW_VERSION}}{{else}}{{.RAW_VERSION}}-dev{{end}}'
+  LDFLAGS: '-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion={{.BUILD_VERSION}}'
+
+tasks:
+  default:
+    desc: Show all available tasks
+    silent: true
+    cmds:
+      - task --list
+
+  build:
+    desc: Build the CNC controller binary with injected BUILD_VERSION
+    cmds:
+      - mkdir -p bin
+      - go build -ldflags "{{.LDFLAGS}}" -o bin/cnc-controller ./cmd/cnc-controller
+
+  test:
+    desc: Run the full test suite (unit, integration, race, and vet)
+    cmds:
+      - go vet ./...
+      - go test -race -ldflags "{{.LDFLAGS}}" ./...
+
+  fuzz:
+    desc: Run short fuzz smoke checks on geometry and parser packages
+    cmds:
+      - go test -fuzz=Fuzz -fuzztime=5s ./internal/geometry/clipper2/...
+
+  release:
+    desc: Trigger GitHub Actions release workflow from a clean, up-to-date main branch
+    preconditions:
+      - sh: '[ "$(git rev-parse --abbrev-ref HEAD)" = "main" ]'
+        msg: "Must be on main branch to trigger a release."
+      - sh: '[ -z "$(git status --porcelain)" ]'
+        msg: "Working tree must be clean before releasing."
+      - sh: 'git fetch origin main && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]'
+        msg: "Local main HEAD must match origin/main."
+    cmds:
+      - gh workflow run release.yml --ref main

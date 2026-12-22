@@ -12,7 +12,7 @@ An all-in-one CNC **G-Code Generator (CAM)**, **3D Simulator**, and **GRBL / grb
 ## Tech Stack & Architecture
 
 - **Backend:** Go with **Wails v3** (desktop) and an embedded **HTTP + WebSocket server** (for Raspberry Pi Chrome Kiosk mode, multi-monitor browser windows, and remote/auxiliary control panels).
-- **Frontend:** TypeScript + **Three.js / WebGL** (height-field / dexel material removal for Raspberry Pi performance).
+- **Frontend (UI-Only Boundary):** TypeScript + **Three.js / WebGL** strictly for **UI presentation, user interaction, and 3D rendering**. **All** complex business logic, CAM math, G-code parsing, bounds checking, toolpath generation, and machine control **must live in Go**—never duplicate domain logic in TypeScript.
 - **2D CAM Geometry:** Upstream C++ **Clipper2** wrapped via a minimal C ABI / CGo shim.
 - **Hardware Transport:** Pure-Go USB Serial (`go.bug.st/serial`) and Network (`Telnet / TCP / WebSocket` for grblHAL).
 - **Generalized Model:** Always design motion, DRO, G-code IR, and simulation around generalized axes (`X, Y, Z, A, B, C`) and configurable tool heads (`Spindle` v1; `Laser`/`Plasma` later).
