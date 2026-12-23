@@ -26,6 +26,7 @@ app.innerHTML = `
       <span id="version-badge" style="color:#94a3b8; margin-left:8px;"></span>
     </div>
     <div class="safety">
+      <button id="btn-theme" class="btn btn-icon" title="Toggle Dark/Light Theme">☀ Light</button>
       <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
       <button id="btn-resume" class="btn btn-resume">RESUME (~)</button>
       <button id="btn-stop" class="btn btn-stop">STOP (0x18)</button>
@@ -254,6 +255,40 @@ fetch('/api/profiles')
       .map((p) => `<option value="${p.id}">${p.name}</option>`)
       .join('');
     if (loadedProfiles.length > 0) applyProfile(loadedProfiles[0]);
+  })
+  .catch(() => {});
+
+const themeBtn = document.getElementById('btn-theme') as HTMLButtonElement;
+let currentTheme: 'dark' | 'light' = 'dark';
+
+function applyTheme(theme: 'dark' | 'light'): void {
+  currentTheme = theme;
+  if (theme === 'light') {
+    document.documentElement.setAttribute('data-theme', 'light');
+    themeBtn.textContent = '🌙 Dark';
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+    themeBtn.textContent = '☀ Light';
+  }
+  viewport.setTheme(theme);
+}
+
+themeBtn.addEventListener('click', () => {
+  const next: 'dark' | 'light' = currentTheme === 'dark' ? 'light' : 'dark';
+  applyTheme(next);
+  fetch('/api/settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ theme: next }),
+  }).catch(() => {});
+});
+
+fetch('/api/settings')
+  .then((r) => r.json())
+  .then((s) => {
+    if (s.theme === 'light' || s.theme === 'dark') {
+      applyTheme(s.theme);
+    }
   })
   .catch(() => {});
 

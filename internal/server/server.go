@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/gcode"
 	"github.com/cumminsd/cnc-controller/internal/machine"
@@ -23,6 +24,7 @@ type Config struct {
 	Addr       string
 	Version    string
 	Assets     fs.FS
+	Settings   *config.Store
 	Profiles   profile.Store
 	ListPorts  func() ([]string, error)
 	DialSerial func(port string, baud int) (controller.Transport, error)
@@ -66,6 +68,8 @@ func New(cfg Config) (*Server, error) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
+	s.mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	s.mux.HandleFunc("GET /api/ports", s.handlePorts)
 	s.mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
 	s.mux.HandleFunc("POST /api/profiles", s.handleSaveProfile)
@@ -99,6 +103,35 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":  "ok",
 		"version": s.cfg.Version,
 	})
+}
+
+func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.Settings == nil {
+		writeJSON(w, http.StatusOK, config.DefaultSettings())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Settings.Get())
+}
+
+func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Settings == nil {
+		writeErr(w, http.StatusNotImplemented, "settings store not configured")
+		return
+	}
+	var req struct {
+		Theme config.Theme `json:"theme"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	cur := s.cfg.Settings.Get()
+	cur.Theme = req.Theme
+	if err := s.cfg.Settings.Update(cur); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, cur)
 }
 
 func (s *Server) handlePorts(w http.ResponseWriter, _ *http.Request) {

@@ -5,14 +5,15 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"path/filepath"
 
 	"github.com/cumminsd/cnc-controller/frontend"
+	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/server"
 	"github.com/cumminsd/cnc-controller/internal/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 func main() {
@@ -30,11 +31,20 @@ func main() {
 		log.Fatalf("failed to load embedded frontend assets: %v", err)
 	}
 
-	configDir, err := os.UserConfigDir()
+	settingsPath, err := config.UserConfigPath("settings.json")
 	if err != nil {
-		log.Fatalf("failed to resolve user config dir: %v", err)
+		log.Fatalf("failed to resolve settings path: %v", err)
 	}
-	profiles, err := profile.NewFileStore(filepath.Join(configDir, "cnc-controller", "profiles.json"))
+	settingsStore, err := config.NewStore(settingsPath)
+	if err != nil {
+		log.Fatalf("failed to initialize settings store: %v", err)
+	}
+
+	profilesPath, err := config.UserConfigPath("profiles.json")
+	if err != nil {
+		log.Fatalf("failed to resolve profiles path: %v", err)
+	}
+	profiles, err := profile.NewFileStore(profilesPath)
 	if err != nil {
 		log.Fatalf("failed to initialize machine profile store: %v", err)
 	}
@@ -43,6 +53,7 @@ func main() {
 		Addr:       *addr,
 		Version:    ver,
 		Assets:     assets,
+		Settings:   settingsStore,
 		Profiles:   profiles,
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,
@@ -68,11 +79,39 @@ func main() {
 		},
 	})
 
-	app.Window.NewWithOptions(application.WebviewWindowOptions{
+	curSettings := settingsStore.Get()
+	winOpts := application.WebviewWindowOptions{
 		Title:  fmt.Sprintf("CNC Controller (%s)", ver),
-		Width:  1280,
-		Height: 800,
-	})
+		Width:  curSettings.Window.Width,
+		Height: curSettings.Window.Height,
+	}
+	if curSettings.Window.HasPosition {
+		winOpts.InitialPosition = application.WindowXY
+		winOpts.X = curSettings.Window.X
+		winOpts.Y = curSettings.Window.Y
+	}
+	win := app.Window.NewWithOptions(winOpts)
+
+	saveGeometry := func() {
+		w, h := win.Size()
+		x, y := win.Position()
+		if w < 640 || h < 480 {
+			return
+		}
+		next := settingsStore.Get()
+		next.Window = config.WindowGeometry{
+			Width:       w,
+			Height:      h,
+			X:           x,
+			Y:           y,
+			HasPosition: true,
+		}
+		_ = settingsStore.Update(next)
+	}
+
+	win.OnWindowEvent(events.Common.WindowDidResize, func(_ *application.WindowEvent) { saveGeometry() })
+	win.OnWindowEvent(events.Common.WindowDidMove, func(_ *application.WindowEvent) { saveGeometry() })
+	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) { saveGeometry() })
 
 	if err := app.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "application error: %v\n", err)

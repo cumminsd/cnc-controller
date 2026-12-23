@@ -99,6 +99,10 @@ export class Viewport3D {
     this.spindleMesh.position.set(x, y, z);
   }
 
+  setTheme(theme: 'dark' | 'light'): void {
+    this.scene.background = new THREE.Color(theme === 'light' ? 0xe2e8f0 : 0x0b0f14);
+  }
+
   renderSimulation(sim: SimResult): void {
     this.stockGroup.clear();
     this.pathGroup.clear();
