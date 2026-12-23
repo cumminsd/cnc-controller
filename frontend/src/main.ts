@@ -54,12 +54,33 @@ app.innerHTML = `
         <button id="btn-connect" class="btn btn-primary" style="flex:1;">Connect</button>
         <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
       </div>
+      <hr style="border-color:var(--border); width:100%;">
+      <strong>2.5D CAM (SVG / DXF)</strong>
+      <input id="cam-file" type="file" accept=".svg,.dxf" />
+      <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:110px; overflow-y:auto; font-size:12px;"></div>
+      <select id="cam-op">
+        <option value="profile-outside">Profile (Outside)</option>
+        <option value="profile-inside">Profile (Inside)</option>
+        <option value="profile-on">On Path (Engrave / V-Bit)</option>
+        <option value="pocket">Pocket</option>
+      </select>
+      <div style="display:flex; gap:6px;">
+        <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
+        <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
+      </div>
+      <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
     </div>
 
     <div class="panel">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <strong>3D Toolpath &amp; Material Removal</strong>
-        <span id="sim-summary" style="font-size:13px; color:#94a3b8;">Ready</span>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
+          <input id="chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
+          <input id="chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
+        </label>
+        <span id="sim-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
       </div>
       <div id="viewport" class="viewport-wrap">
         <div class="viewport-overlay" id="bounds-badge">No G-code loaded</div>
@@ -120,7 +141,12 @@ async function parseAndSimulate(): Promise<void> {
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
-      stock: { widthX: 120, depthY: 120, heightZ: 12, resolutionMm: 1.0 },
+      stock: {
+        widthX: importedDocWidth,
+        depthY: importedDocHeight,
+        heightZ: 12,
+        resolutionMm: Math.max(0.5, Math.min(1.0, Math.max(importedDocWidth, importedDocHeight) / 300)),
+      },
       toolRadiusMm: 3.0,
     });
     const sim: SimResult = data.simulation;
@@ -291,6 +317,144 @@ fetch('/api/settings')
     }
   })
   .catch(() => {});
+
+interface ImportedShape {
+  id: string;
+  layer: string;
+  color: string;
+}
+
+let importedShapes: ImportedShape[] = [];
+let importedDocWidth = 120;
+let importedDocHeight = 120;
+
+function isHiddenByDefaultLayer(layer: string, color: string): boolean {
+  const l = (layer || '').toLowerCase();
+  const c = (color || '').toLowerCase();
+  if (l === '#ffffff' || l === '#ffffffff' || c === '#ffffff' || c === '#ffffffff') {
+    return true;
+  }
+  // Auto-uncheck very low-opacity (#rrggbbaa with alpha < 0x40) trace halo layers.
+  if (/^#[0-9a-f]{8}$/.test(l)) {
+    const alpha = parseInt(l.slice(7, 9), 16);
+    if (alpha < 0x40) return true;
+  }
+  return false;
+}
+
+function renderLayerCheckboxes(shapes: ImportedShape[]): void {
+  const container = document.getElementById('cam-layers')!;
+  const groups = new Map<string, { key: string; label: string; count: number; white: boolean }>();
+  for (const sh of shapes) {
+    const key = `${sh.layer || 'default'}|${sh.color || '#000000'}`;
+    const existing = groups.get(key);
+    if (existing) {
+      existing.count++;
+    } else {
+      const label = sh.layer ? `${sh.layer} (${sh.color})` : sh.color;
+      groups.set(key, { key, label, count: 1, white: isHiddenByDefaultLayer(sh.layer, sh.color) });
+    }
+  }
+  container.innerHTML = Array.from(groups.values())
+    .map(
+      (g) => `<label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
+        <input type="checkbox" class="cam-layer-chk" value="${g.key}" ${g.white ? '' : 'checked'} style="width:auto;" />
+        <span>${g.label} (${g.count})</span>
+      </label>`
+    )
+    .join('');
+}
+
+document.getElementById('chk-stock')!.addEventListener('change', (ev) => {
+  viewport.setStockVisible((ev.target as HTMLInputElement).checked);
+});
+
+document.getElementById('chk-rapids')!.addEventListener('change', (ev) => {
+  viewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
+});
+
+document.getElementById('cam-file')!.addEventListener('change', async (ev) => {
+  const file = (ev.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  viewport.clear();
+  (document.getElementById('gcode-input') as HTMLTextAreaElement).value = '';
+  document.getElementById('sim-summary')!.textContent = 'Imported — click Generate Toolpath';
+  const content = await file.text();
+  const format = file.name.toLowerCase().endsWith('.dxf') ? 'dxf' : 'svg';
+  try {
+    const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
+    importedShapes = doc.shapes || [];
+    importedDocWidth = Math.max(120, Math.ceil((doc.widthMm || 100) + 20));
+    importedDocHeight = Math.max(120, Math.ceil((doc.heightMm || 100) + 20));
+    renderLayerCheckboxes(importedShapes);
+    log(`Imported ${importedShapes.length} shapes from ${file.name} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
+    if (Array.isArray(doc.warnings)) {
+      for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
+      document.getElementById('bounds-badge')!.textContent =
+        doc.warnings.length > 0 ? `⚠ ${doc.warnings[0]}` : 'Import OK';
+    }
+  } catch (err) {
+    log(`Import error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
+  if (importedShapes.length === 0) {
+    log('Import an SVG or DXF file first');
+    return;
+  }
+  const activeKeys = new Set(
+    Array.from(document.querySelectorAll<HTMLInputElement>('.cam-layer-chk:checked')).map((el) => el.value)
+  );
+  const selectedShapes = importedShapes.filter((s) =>
+    activeKeys.has(`${s.layer || 'default'}|${s.color || '#000000'}`)
+  );
+  if (selectedShapes.length === 0) {
+    log('Select at least one layer/color to cut');
+    return;
+  }
+  const opVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
+  const depth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
+  const diam = parseFloat((document.getElementById('cam-diam') as HTMLInputElement).value) || 6;
+  const shapeIds = selectedShapes.map((s) => s.id);
+  const kind = opVal === 'pocket' ? 'pocket' : 'profile';
+  const profileSide =
+    opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
+
+  try {
+    const res = await postJSON('/api/cam/generate', {
+      job: {
+        safeZ: 10,
+        shapes: selectedShapes,
+        operations: [{
+          kind,
+          profileSide,
+          shapeIds,
+          targetDepthMm: depth,
+          tool: {
+            number: 1, name: `${diam}mm Flat`, type: 'flat',
+            diameterMm: diam, stepdownMm: Math.min(depth, 3), stepoverPct: 50,
+            feedMmPerMin: 800, plungeMmPerMin: 200, spindleRpm: 14000,
+          },
+        }],
+      },
+      stock: {
+        widthX: importedDocWidth,
+        depthY: importedDocHeight,
+        heightZ: 12,
+        resolutionMm: Math.max(0.5, Math.min(1.0, Math.max(importedDocWidth, importedDocHeight) / 300)),
+      },
+    });
+    (document.getElementById('gcode-input') as HTMLTextAreaElement).value = res.gcode;
+    viewport.renderSimulation(res.simulation);
+    const gouges = res.simulation?.gougeWarnings?.length ?? 0;
+    document.getElementById('sim-summary')!.textContent =
+      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
+    log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
+  } catch (err) {
+    log(`CAM error: ${(err as Error).message}`);
+  }
+});
 
 connectWS();
 parseAndSimulate();

@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"github.com/coder/websocket"
+	"github.com/cumminsd/cnc-controller/internal/cam"
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/gcode"
+	"github.com/cumminsd/cnc-controller/internal/importer"
 	"github.com/cumminsd/cnc-controller/internal/machine"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/sim"
@@ -76,6 +78,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
 	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
 	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
+	s.mux.HandleFunc("POST /api/cam/import", s.handleCAMImport)
+	s.mux.HandleFunc("POST /api/cam/generate", s.handleCAMGenerate)
 	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/machine/disconnect", s.handleDisconnect)
 	s.mux.HandleFunc("POST /api/machine/realtime", s.handleRealtime)
@@ -504,6 +508,72 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleCAMImport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Format      string  `json:"format"` // "svg" or "dxf"
+		Content     string  `json:"content"`
+		DPI         float64 `json:"dpi"`
+		UnitScaleMM float64 `json:"unitScaleMm"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var (
+		doc importer.Document
+		err error
+	)
+	switch strings.ToLower(req.Format) {
+	case "svg":
+		doc, err = importer.ParseSVG(strings.NewReader(req.Content), importer.SVGOptions{DPI: req.DPI})
+	case "dxf":
+		doc, err = importer.ParseDXF(strings.NewReader(req.Content), importer.DXFOptions{UnitScaleMM: req.UnitScaleMM})
+	default:
+		writeErr(w, http.StatusBadRequest, "format must be svg or dxf")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, doc)
+}
+
+func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Job   cam.Job   `json:"job"`
+		Stock sim.Stock `json:"stock"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	nc, err := cam.GenerateGCode(req.Job)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prog, err := gcode.Parse(strings.NewReader(nc))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if req.Stock.WidthX <= 0 {
+		req.Stock = sim.Stock{WidthX: 200, DepthY: 200, HeightZ: 15, ResolutionMM: 1.0}
+	}
+	toolR := req.Job.Operations[0].Tool.DiameterMM * 0.5
+	simRes, err := sim.Simulate(prog, req.Stock, toolR)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gcode":      nc,
+		"program":    prog,
+		"simulation": simRes,
+	})
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {

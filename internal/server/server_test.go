@@ -126,3 +126,36 @@ func TestRecoverGCodeEndpoint(t *testing.T) {
 		t.Fatalf("POST /api/gcode/recover status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 }
+
+func TestCAMImportAndGenerateEndpoints(t *testing.T) {
+	srv := newTestServer(t)
+
+	impPayload := `{"format":"svg","content":"<svg width='50mm' height='50mm' viewBox='0 0 50 50'><rect id='r1' x='10' y='10' width='20' height='20'/></svg>"}`
+	reqImp := httptest.NewRequest(http.MethodPost, "/api/cam/import", bytes.NewBufferString(impPayload))
+	recImp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recImp, reqImp)
+	if recImp.Code != http.StatusOK {
+		t.Fatalf("POST /api/cam/import status = %d, body=%s", recImp.Code, recImp.Body.String())
+	}
+
+	genPayload := `{
+		"job": {
+			"safeZ": 10,
+			"shapes": [{"id":"r1","closed":true,"points":[{"x":10,"y":10},{"x":30,"y":10},{"x":30,"y":30},{"x":10,"y":30}]}],
+			"operations": [{
+				"kind": "profile",
+				"profileSide": "outside",
+				"shapeIds": ["r1"],
+				"targetDepthMm": 3,
+				"tool": {"number":1,"name":"6mm","type":"flat","diameterMm":6,"stepdownMm":3,"stepoverPct":50,"feedMmPerMin":800,"plungeMmPerMin":200,"spindleRpm":12000}
+			}]
+		},
+		"stock": {"widthX": 60, "depthY": 60, "heightZ": 10, "resolutionMm": 2}
+	}`
+	reqGen := httptest.NewRequest(http.MethodPost, "/api/cam/generate", bytes.NewBufferString(genPayload))
+	recGen := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recGen, reqGen)
+	if recGen.Code != http.StatusOK {
+		t.Fatalf("POST /api/cam/generate status = %d, body=%s", recGen.Code, recGen.Body.String())
+	}
+}

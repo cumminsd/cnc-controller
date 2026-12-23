@@ -80,38 +80,25 @@ func main() {
 	})
 
 	curSettings := settingsStore.Get()
-	winOpts := application.WebviewWindowOptions{
-		Title:  fmt.Sprintf("CNC Controller (%s)", ver),
-		Width:  curSettings.Window.Width,
-		Height: curSettings.Window.Height,
-	}
-	if curSettings.Window.HasPosition {
-		winOpts.InitialPosition = application.WindowXY
-		winOpts.X = curSettings.Window.X
-		winOpts.Y = curSettings.Window.Y
-	}
-	win := app.Window.NewWithOptions(winOpts)
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Title:           fmt.Sprintf("CNC Controller (%s)", ver),
+		Width:           curSettings.Window.Width,
+		Height:          curSettings.Window.Height,
+		MinWidth:        640,
+		MinHeight:       480,
+		InitialPosition: application.WindowCentered,
+	})
 
-	saveGeometry := func() {
+	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
 		w, h := win.Size()
-		x, y := win.Position()
-		if w < 640 || h < 480 {
-			return
+		if w >= 640 && h >= 480 {
+			next := settingsStore.Get()
+			next.Window.Width = w
+			next.Window.Height = h
+			next.Window.HasPosition = false
+			_ = settingsStore.Update(next)
 		}
-		next := settingsStore.Get()
-		next.Window = config.WindowGeometry{
-			Width:       w,
-			Height:      h,
-			X:           x,
-			Y:           y,
-			HasPosition: true,
-		}
-		_ = settingsStore.Update(next)
-	}
-
-	win.OnWindowEvent(events.Common.WindowDidResize, func(_ *application.WindowEvent) { saveGeometry() })
-	win.OnWindowEvent(events.Common.WindowDidMove, func(_ *application.WindowEvent) { saveGeometry() })
-	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) { saveGeometry() })
+	})
 
 	if err := app.Run(); err != nil {
 		fmt.Fprintf(os.Stderr, "application error: %v\n", err)

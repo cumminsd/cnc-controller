@@ -34,6 +34,7 @@ export class Viewport3D {
   private renderer: THREE.WebGLRenderer;
   private controls: OrbitControls;
   private stockGroup = new THREE.Group();
+  private rapidGroup = new THREE.Group();
   private pathGroup = new THREE.Group();
   private spindleMesh: THREE.Mesh;
 
@@ -73,7 +74,7 @@ export class Viewport3D {
       cone,
       new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3 })
     );
-    this.scene.add(this.stockGroup, this.pathGroup, this.spindleMesh);
+    this.scene.add(this.stockGroup, this.rapidGroup, this.pathGroup, this.spindleMesh);
 
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(container);
@@ -103,8 +104,23 @@ export class Viewport3D {
     this.scene.background = new THREE.Color(theme === 'light' ? 0xe2e8f0 : 0x0b0f14);
   }
 
+  setStockVisible(visible: boolean): void {
+    this.stockGroup.visible = visible;
+  }
+
+  setRapidsVisible(visible: boolean): void {
+    this.rapidGroup.visible = visible;
+  }
+
+  clear(): void {
+    this.stockGroup.clear();
+    this.rapidGroup.clear();
+    this.pathGroup.clear();
+  }
+
   renderSimulation(sim: SimResult): void {
     this.stockGroup.clear();
+    this.rapidGroup.clear();
     this.pathGroup.clear();
 
     const { cols, rows, heights, stock } = sim;
@@ -132,6 +148,8 @@ export class Viewport3D {
         color: 0x8b6f47,
         roughness: 0.75,
         metalness: 0.05,
+        transparent: true,
+        opacity: 0.78,
         side: THREE.DoubleSide,
       });
       this.stockGroup.add(new THREE.Mesh(geo, mat));
@@ -148,7 +166,12 @@ export class Viewport3D {
       const pts = poly.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
       const geo = new THREE.BufferGeometry().setFromPoints(pts);
       const mat = new THREE.LineBasicMaterial({ color: colors[poly.kind] });
-      this.pathGroup.add(new THREE.Line(geo, mat));
+      const line = new THREE.Line(geo, mat);
+      if (poly.kind === 'rapid') {
+        this.rapidGroup.add(line);
+      } else {
+        this.pathGroup.add(line);
+      }
     }
 
     this.controls.target.set(stock.widthX / 2, stock.depthY / 2, 0);
