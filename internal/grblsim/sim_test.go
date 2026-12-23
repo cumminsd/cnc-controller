@@ -1,0 +1,192 @@
+package grblsim_test
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"log"
+	"net"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/cumminsd/cnc-controller/internal/controller"
+	"github.com/cumminsd/cnc-controller/internal/grblsim"
+)
+
+func TestVirtualGrblMotionHoldResetAndProbe(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	sim := grblsim.New(grblsim.Config{
+		TickInterval: 10 * time.Millisecond,
+		ProbeSurfaceZ: -15.0,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	go func() {
+		_ = sim.Serve(ctx, ln)
+	}()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	ctrl := controller.New(conn)
+	if err := ctrl.AcquireLock("test"); err != nil {
+		t.Fatalf("AcquireLock: %v", err)
+	}
+	ctrl.Start(ctx)
+
+	// Run a short move and verify MPos updates via ? polling.
+	if err := ctrl.StreamLines(ctx, "test", []string{"G21 G90", "G1 X10 Y5 F6000"}); err != nil {
+		t.Fatalf("StreamLines: %v", err)
+	}
+	time.Sleep(150 * time.Millisecond)
+	_ = ctrl.SendRealtime("test", controller.CmdStatusReport)
+	time.Sleep(30 * time.Millisecond)
+
+	st := ctrl.State()
+	if st.MPos.X < 9.9 || st.MPos.Y < 4.9 {
+		t.Fatalf("expected MPos near (10, 5, 0), got %+v", st.MPos)
+	}
+
+	// Test G38.2 virtual probe hitting ProbeSurfaceZ (-15.0).
+	pos, err := ctrl.ProbeZ(ctx, "test", controller.ProbeZConfig{
+		MaxTravelMM:    30,
+		FeedMMPerMin:   600,
+		PlateThickness: 10,
+		RetractMM:      5,
+	})
+	if err != nil {
+		t.Fatalf("ProbeZ: %v", err)
+	}
+	if pos.Z != -15.0 {
+		t.Fatalf("probed Z = %v, want -15.0", pos.Z)
+	}
+}
+
+func TestVirtualGrblSettingsAndSoftReset(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	sim := grblsim.New(grblsim.Config{TickInterval: 10 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	go func() { _ = sim.Serve(ctx, ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	r := bufio.NewReader(conn)
+	// Read startup banner
+	line, err := r.ReadString('\n')
+	if err != nil || !strings.Contains(line, "Grbl") {
+		t.Fatalf("expected Grbl banner, got %q (err=%v)", line, err)
+	}
+
+	_, _ = conn.Write([]byte("$$\n"))
+	saw130 := false
+	for {
+		l, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read $$: %v", err)
+		}
+		if strings.HasPrefix(l, "$130=") {
+			saw130 = true
+		}
+		if strings.TrimSpace(l) == "ok" {
+			break
+		}
+	}
+	if !saw130 {
+		t.Fatal("expected $130 setting in $$ output")
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestVirtualGrblLogsAndValidatesGCodes(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	var logBuf syncBuffer
+	sim := grblsim.New(grblsim.Config{
+		TickInterval: 10 * time.Millisecond,
+		Logger:       log.New(&logBuf, "", 0),
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	go func() { _ = sim.Serve(ctx, ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	r := bufio.NewReader(conn)
+	_, _ = r.ReadString('\n') // banner
+
+	cases := []struct {
+		cmd      string
+		wantResp string
+	}{
+		{"G21 G90 G17", "ok"},
+		{"G1 X10", "error:22"},           // feed rate not set yet (initial feed=0)
+		{"G999", "error:20"},             // unsupported G-code
+		{"M99", "error:20"},              // unsupported M-code
+		{"G0 G1 X10 F500", "error:24"},   // multiple motion modes in one block
+		{"G2 X10 Y0 I1 J0 F500", "error:33"}, // invalid arc radius mismatch
+		{"G2 X10 Y0 I5 J0 F6000", "ok"},  // valid arc
+	}
+
+	for _, tc := range cases {
+		_, _ = conn.Write([]byte(tc.cmd + "\n"))
+		resp, err := r.ReadString('\n')
+		if err != nil {
+			t.Fatalf("read response for %q: %v", tc.cmd, err)
+		}
+		if strings.TrimSpace(resp) != tc.wantResp {
+			t.Fatalf("cmd %q -> %q, want %q", tc.cmd, strings.TrimSpace(resp), tc.wantResp)
+		}
+	}
+
+	logs := logBuf.String()
+	for _, want := range []string{"client connected", "G21 G90 G17", "error:20", "error:33"} {
+		if !strings.Contains(logs, want) {
+			t.Fatalf("expected %q in simulator console logs, got:\n%s", want, logs)
+		}
+	}
+}

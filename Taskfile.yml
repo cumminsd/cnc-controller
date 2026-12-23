@@ -25,6 +25,12 @@ tasks:
     cmds:
       - mkdir -p bin
       - go build -ldflags "{{.LDFLAGS}}" -o bin/cnc-controller ./cmd/cnc-controller
+      - go build -o bin/grbl-sim ./cmd/grbl-sim
+
+  sim:
+    desc: Run the virtual GRBL/grblHAL TCP simulator on 127.0.0.1:2323
+    cmds:
+      - go run ./cmd/grbl-sim
 
   test:
     desc: Run the full test suite (frontend typecheck/build, go vet, and race tests)

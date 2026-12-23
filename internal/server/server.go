@@ -14,6 +14,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/gcode"
 	"github.com/cumminsd/cnc-controller/internal/machine"
+	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/sim"
 )
 
@@ -22,6 +23,7 @@ type Config struct {
 	Addr       string
 	Version    string
 	Assets     fs.FS
+	Profiles   profile.Store
 	ListPorts  func() ([]string, error)
 	DialSerial func(port string, baud int) (controller.Transport, error)
 	DialTCP    func(addr string, timeout time.Duration) (controller.Transport, error)
@@ -65,6 +67,9 @@ func New(cfg Config) (*Server, error) {
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/ports", s.handlePorts)
+	s.mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
+	s.mux.HandleFunc("POST /api/profiles", s.handleSaveProfile)
+	s.mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
 	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
 	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
 	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
@@ -218,6 +223,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	}
 	ctrl.OnEvent(s.broadcastEvent)
 	ctrl.Start(ctx)
+
+	// Poll GRBL status periodically while connected so UI DRO stays live.
+	go func() {
+		ticker := time.NewTicker(100 * time.Millisecond)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_ = ctrl.SendRealtime("", controller.CmdStatusReport)
+			}
+		}
+	}()
 
 	s.ctrl = ctrl
 	s.transport = tr
@@ -409,6 +428,49 @@ func (s *Server) handleResumeToolChange(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"resumed": true})
+}
+
+func (s *Server) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.Profiles == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"profiles": []profile.MachineProfile{}})
+		return
+	}
+	list, err := s.cfg.Profiles.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": list})
+}
+
+func (s *Server) handleSaveProfile(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Profiles == nil {
+		writeErr(w, http.StatusNotImplemented, "profile store not configured")
+		return
+	}
+	var p profile.MachineProfile
+	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.cfg.Profiles.Save(p); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profile": p})
+}
+
+func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Profiles == nil {
+		writeErr(w, http.StatusNotImplemented, "profile store not configured")
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.cfg.Profiles.Delete(id); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {

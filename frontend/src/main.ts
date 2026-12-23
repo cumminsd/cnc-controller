@@ -41,12 +41,14 @@ app.innerHTML = `
       <div class="dro-row"><span class="dro-axis">A</span><span id="dro-a" class="dro-val">0.000</span></div>
 
       <hr style="border-color:#2a3441; width:100%;">
+      <strong>Machine Profile</strong>
+      <select id="profile-select"></select>
       <strong>Connection</strong>
       <select id="conn-kind">
         <option value="serial">USB Serial</option>
         <option value="tcp">Network (TCP / grblHAL)</option>
       </select>
-      <input id="conn-target" placeholder="/dev/ttyUSB0 or 192.168.1.42:23" value="/dev/ttyUSB0" />
+      <input id="conn-target" placeholder="/dev/ttyUSB0 or 127.0.0.1:2323" value="/dev/ttyUSB0" />
       <div style="display:flex; gap:8px;">
         <button id="btn-connect" class="btn btn-primary" style="flex:1;">Connect</button>
         <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
@@ -221,6 +223,37 @@ fetch('/api/health')
   .then((r) => r.json())
   .then((d) => {
     document.getElementById('version-badge')!.textContent = `v${d.version}`;
+  })
+  .catch(() => {});
+
+interface MachineProfile {
+  id: string;
+  name: string;
+  connectionKind: string;
+  target: string;
+}
+
+const profileSelect = document.getElementById('profile-select') as HTMLSelectElement;
+let loadedProfiles: MachineProfile[] = [];
+
+function applyProfile(p: MachineProfile): void {
+  (document.getElementById('conn-kind') as HTMLSelectElement).value = p.connectionKind || 'serial';
+  (document.getElementById('conn-target') as HTMLInputElement).value = p.target || '';
+}
+
+profileSelect.addEventListener('change', () => {
+  const found = loadedProfiles.find((p) => p.id === profileSelect.value);
+  if (found) applyProfile(found);
+});
+
+fetch('/api/profiles')
+  .then((r) => r.json())
+  .then((d) => {
+    loadedProfiles = d.profiles || [];
+    profileSelect.innerHTML = loadedProfiles
+      .map((p) => `<option value="${p.id}">${p.name}</option>`)
+      .join('');
+    if (loadedProfiles.length > 0) applyProfile(loadedProfiles[0]);
   })
   .catch(() => {});
 

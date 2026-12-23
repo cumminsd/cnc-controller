@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 
 	"github.com/cumminsd/cnc-controller/frontend"
 	"github.com/cumminsd/cnc-controller/internal/controller"
+	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/server"
 	"github.com/cumminsd/cnc-controller/internal/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -28,10 +30,20 @@ func main() {
 		log.Fatalf("failed to load embedded frontend assets: %v", err)
 	}
 
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		log.Fatalf("failed to resolve user config dir: %v", err)
+	}
+	profiles, err := profile.NewFileStore(filepath.Join(configDir, "cnc-controller", "profiles.json"))
+	if err != nil {
+		log.Fatalf("failed to initialize machine profile store: %v", err)
+	}
+
 	srv, err := server.New(server.Config{
 		Addr:       *addr,
 		Version:    ver,
 		Assets:     assets,
+		Profiles:   profiles,
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,
 		DialTCP:    controller.OpenTCP,
