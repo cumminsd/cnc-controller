@@ -66,10 +66,14 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
 	s.mux.HandleFunc("GET /api/ports", s.handlePorts)
 	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
+	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
 	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/machine/disconnect", s.handleDisconnect)
 	s.mux.HandleFunc("POST /api/machine/realtime", s.handleRealtime)
 	s.mux.HandleFunc("POST /api/machine/jog", s.handleJog)
+	s.mux.HandleFunc("POST /api/machine/probe-z", s.handleProbeZ)
+	s.mux.HandleFunc("POST /api/machine/go-xy-zero", s.handleGoXYZero)
+	s.mux.HandleFunc("POST /api/machine/toolchange/resume", s.handleResumeToolChange)
 	s.mux.HandleFunc("POST /api/machine/stream", s.handleStream)
 	s.mux.HandleFunc("GET /ws", s.handleWS)
 	s.mux.Handle("GET /", http.FileServerFS(s.cfg.Assets))
@@ -324,6 +328,87 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+func (s *Server) handleRecoverGCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		GCode      string  `json:"gcode"`
+		TargetLine int     `json:"targetLine"`
+		SafeZ      float64 `json:"safeZ"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	plan, err := gcode.BuildRecoveryHeader(strings.NewReader(req.GCode), req.TargetLine, req.SafeZ)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
+}
+
+func (s *Server) handleProbeZ(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                  `json:"sessionId"`
+		Config    controller.ProbeZConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pos, err := ctrl.ProbeZ(r.Context(), req.SessionID, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"probed": pos})
+}
+
+func (s *Server) handleGoXYZero(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string  `json:"sessionId"`
+		SafeZ     float64 `json:"safeZ"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := ctrl.SafeGoToXYZero(r.Context(), req.SessionID, req.SafeZ); err != nil {
+		writeErr(w, http.StatusForbidden, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleResumeToolChange(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := ctrl.ResumeToolChange(req.SessionID); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resumed": true})
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {

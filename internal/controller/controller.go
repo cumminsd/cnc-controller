@@ -45,12 +45,18 @@ type Controller struct {
 	listeners  []func(Event)
 	started    bool
 	ackCh      chan ackResult
+	probeCh    chan probeResult
 	resumeM6Ch chan struct{}
 	waitingM6  bool
 }
 
 type ackResult struct {
 	err error
+}
+
+type probeResult struct {
+	pos     machine.Axes
+	success bool
 }
 
 var toolNumberPattern = regexp.MustCompile(`(?i)\bT(\d+)\b`)
@@ -67,6 +73,7 @@ func New(transport Transport) *Controller {
 		},
 		settings:   make(map[int]float64),
 		ackCh:      make(chan ackResult, 64),
+		probeCh:    make(chan probeResult, 4),
 		resumeM6Ch: make(chan struct{}, 1),
 	}
 }
@@ -183,6 +190,12 @@ func (c *Controller) handleLine(line string) {
 			c.emit(Event{Type: EventStatus, State: st})
 		}
 	default:
+		if pos, okProbe, isPrb := ParseProbe(line); isPrb {
+			select {
+			case c.probeCh <- probeResult{pos: pos, success: okProbe}:
+			default:
+			}
+		}
 		if id, val, ok := ParseSetting(line); ok {
 			c.mu.Lock()
 			c.settings[id] = val

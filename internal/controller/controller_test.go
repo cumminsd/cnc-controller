@@ -28,6 +28,7 @@ type fakeGrblTransport struct {
 	linePartial  bytes.Buffer
 	injectError  map[string]string
 	injectAlarm  map[string]int
+	probeReply   string
 	sentCommands []string
 	closed       bool
 }
@@ -104,6 +105,9 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 					_, _ = f.outPipeW.Write([]byte(fmt.Sprintf("ALARM:%d\n", alarmCode)))
 					f.mu.Unlock()
 					return
+				}
+				if strings.HasPrefix(cmd, "G38.2") && f.probeReply != "" {
+					_, _ = f.outPipeW.Write([]byte(f.probeReply + "\n"))
 				}
 				_, _ = f.outPipeW.Write([]byte("ok\n"))
 				f.mu.Unlock()

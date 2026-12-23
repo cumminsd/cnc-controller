@@ -113,3 +113,16 @@ func TestMachineEndpointsRejectWhenDisconnected(t *testing.T) {
 		t.Fatalf("expected 409 Conflict when machine disconnected, got %d", rec.Code)
 	}
 }
+
+func TestRecoverGCodeEndpoint(t *testing.T) {
+	srv := newTestServer(t)
+
+	payload := `{"gcode":"G21 G90\nS10000 M3\nG0 X10 Y20\nG1 Z-2 F300\nG1 X50 Y60\n","targetLine":5,"safeZ":12}`
+	req := httptest.NewRequest(http.MethodPost, "/api/gcode/recover", bytes.NewBufferString(payload))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/gcode/recover status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+}
