@@ -19,18 +19,30 @@ tasks:
     cmds:
       - npm run build
 
+  build:sim:
+    desc: Build the virtual GRBL/grblHAL simulator binary
+    cmds:
+      - mkdir -p bin
+      - go build -o bin/grbl-sim ./cmd/grbl-sim
+
   build:
-    desc: Build the CNC controller binary with injected BUILD_VERSION
-    deps: [frontend:build]
+    desc: Build the CNC controller and simulator binaries with injected BUILD_VERSION
+    deps: [frontend:build, build:sim]
     cmds:
       - mkdir -p bin
       - go build -ldflags "{{.LDFLAGS}}" -o bin/cnc-controller ./cmd/cnc-controller
-      - go build -o bin/grbl-sim ./cmd/grbl-sim
+
+  run:
+    desc: Build and run the CNC controller (pass extra flags after --, e.g. task run -- -headless)
+    deps: [build]
+    cmds:
+      - ./bin/cnc-controller {{.CLI_ARGS}}
 
   sim:
-    desc: Run the virtual GRBL/grblHAL TCP simulator on 127.0.0.1:2323
+    desc: Build and run the virtual GRBL/grblHAL TCP simulator on 127.0.0.1:2323
+    deps: [build:sim]
     cmds:
-      - go run ./cmd/grbl-sim
+      - ./bin/grbl-sim {{.CLI_ARGS}}
 
   test:
     desc: Run the full test suite (frontend typecheck/build, go vet, and race tests)
