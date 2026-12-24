@@ -38,6 +38,10 @@ export class Viewport3D {
   private pathGroup = new THREE.Group();
   private spindleMesh: THREE.Mesh;
 
+  private rapidMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
+  private plungeMat = new THREE.LineBasicMaterial({ color: 0xf97316 });
+  private cutMat = new THREE.LineBasicMaterial({ color: 0x22c55e });
+
   constructor(private container: HTMLElement) {
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0b0f14);
@@ -112,16 +116,31 @@ export class Viewport3D {
     this.rapidGroup.visible = visible;
   }
 
+  private disposeGroup(group: THREE.Group, disposeMaterial: boolean): void {
+    for (const child of group.children) {
+      const obj = child as THREE.Mesh | THREE.LineSegments;
+      if (obj.geometry) {
+        obj.geometry.dispose();
+      }
+      if (disposeMaterial && obj.material) {
+        if (Array.isArray(obj.material)) {
+          obj.material.forEach((m) => m.dispose());
+        } else {
+          obj.material.dispose();
+        }
+      }
+    }
+    group.clear();
+  }
+
   clear(): void {
-    this.stockGroup.clear();
-    this.rapidGroup.clear();
-    this.pathGroup.clear();
+    this.disposeGroup(this.stockGroup, true);
+    this.disposeGroup(this.rapidGroup, false);
+    this.disposeGroup(this.pathGroup, false);
   }
 
   renderSimulation(sim: SimResult): void {
-    this.stockGroup.clear();
-    this.rapidGroup.clear();
-    this.pathGroup.clear();
+    this.clear();
 
     const { cols, rows, heights, stock } = sim;
     if (cols > 1 && rows > 1 && heights.length === cols * rows) {
@@ -135,7 +154,6 @@ export class Viewport3D {
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const idx = r * cols + c;
-          // PlaneGeometry rows go top-to-bottom; map Z relative to stock top (Z=0).
           const z = heights[idx] - stock.heightZ;
           const vIdx = (rows - 1 - r) * cols + c;
           pos.setZ(vIdx, z);
@@ -155,24 +173,33 @@ export class Viewport3D {
       this.stockGroup.add(new THREE.Mesh(geo, mat));
     }
 
-    const colors: Record<SimPolyline['kind'], number> = {
-      rapid: 0x38bdf8,
-      plunge: 0xf97316,
-      cut: 0x22c55e,
-    };
+    // Batch all segments into 3 LineSegments draw calls (rapid, plunge, cut)
+    // to prevent GPU memory leaks and draw-call stalls on large 80k+ line reliefs.
+    const rapidVerts: number[] = [];
+    const plungeVerts: number[] = [];
+    const cutVerts: number[] = [];
 
     for (const poly of sim.toolpaths) {
-      if (poly.points.length < 2) continue;
-      const pts = poly.points.map((p) => new THREE.Vector3(p.x, p.y, p.z));
-      const geo = new THREE.BufferGeometry().setFromPoints(pts);
-      const mat = new THREE.LineBasicMaterial({ color: colors[poly.kind] });
-      const line = new THREE.Line(geo, mat);
-      if (poly.kind === 'rapid') {
-        this.rapidGroup.add(line);
-      } else {
-        this.pathGroup.add(line);
+      const pts = poly.points;
+      if (pts.length < 2) continue;
+      const dst = poly.kind === 'rapid' ? rapidVerts : poly.kind === 'plunge' ? plungeVerts : cutVerts;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        dst.push(a.x, a.y, a.z, b.x, b.y, b.z);
       }
     }
+
+    const addBatch = (verts: number[], mat: THREE.LineBasicMaterial, target: THREE.Group) => {
+      if (verts.length === 0) return;
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+      target.add(new THREE.LineSegments(geo, mat));
+    };
+
+    addBatch(rapidVerts, this.rapidMat, this.rapidGroup);
+    addBatch(plungeVerts, this.plungeMat, this.pathGroup);
+    addBatch(cutVerts, this.cutMat, this.pathGroup);
 
     this.controls.target.set(stock.widthX / 2, stock.depthY / 2, 0);
     this.controls.update();

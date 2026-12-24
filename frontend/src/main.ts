@@ -69,6 +69,17 @@ app.innerHTML = `
         <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
       </div>
       <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
+      <hr style="border-color:var(--border); width:100%;">
+      <strong>Raster Relief (PNG / JPG)</strong>
+      <input id="raster-file" type="file" accept=".png,.jpg,.jpeg" />
+      <div style="display:flex; gap:6px;">
+        <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
+        <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
+      </div>
+      <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+        <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
+      </label>
+      <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
     </div>
 
     <div class="panel">
@@ -453,6 +464,54 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
     log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
   } catch (err) {
     log(`CAM error: ${(err as Error).message}`);
+  }
+});
+
+let rasterBase64 = '';
+
+document.getElementById('raster-file')!.addEventListener('change', (ev) => {
+  const file = (ev.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const res = String(reader.result || '');
+    const comma = res.indexOf(',');
+    rasterBase64 = comma >= 0 ? res.slice(comma + 1) : res;
+    log(`Loaded raster image: ${file.name}`);
+  };
+  reader.readAsDataURL(file);
+});
+
+document.getElementById('btn-raster-gen')!.addEventListener('click', async () => {
+  if (!rasterBase64) {
+    log('Choose a PNG or JPEG height-map image first');
+    return;
+  }
+  const widthMm = parseFloat((document.getElementById('raster-width') as HTMLInputElement).value) || 100;
+  const maxDepthMm = parseFloat((document.getElementById('raster-depth') as HTMLInputElement).value) || 6;
+  const invert = (document.getElementById('raster-invert') as HTMLInputElement).checked;
+
+  try {
+    const res = await postJSON('/api/cam/raster', {
+      imageBase64: rasterBase64,
+      options: { widthMm, heightMm: widthMm, invert, smoothRadius: 1 },
+      job: {
+        safeZ: 10,
+        maxDepthMm,
+        skinAllowanceMm: 0.5,
+        finishTool: {
+          number: 1, diameterMm: 3.0, stepoverMm: 1.5, feedMmPerMin: 900, plungeMmPerMin: 250, spindleRpm: 16000,
+        },
+      },
+    });
+    (document.getElementById('gcode-input') as HTMLTextAreaElement).value = res.gcode;
+    viewport.renderSimulation(res.simulation);
+    const gouges = res.simulation?.gougeWarnings?.length ?? 0;
+    document.getElementById('sim-summary')!.textContent =
+      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
+    log(`Generated ${res.gcode.split('\n').length} lines of relief G-code`);
+  } catch (err) {
+    log(`Raster CAM error: ${(err as Error).message}`);
   }
 });
 

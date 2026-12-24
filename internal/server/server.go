@@ -1,7 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -18,6 +20,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/importer"
 	"github.com/cumminsd/cnc-controller/internal/machine"
 	"github.com/cumminsd/cnc-controller/internal/profile"
+	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
 )
 
@@ -80,6 +83,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
 	s.mux.HandleFunc("POST /api/cam/import", s.handleCAMImport)
 	s.mux.HandleFunc("POST /api/cam/generate", s.handleCAMGenerate)
+	s.mux.HandleFunc("POST /api/cam/raster", s.handleCAMRaster)
 	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/machine/disconnect", s.handleDisconnect)
 	s.mux.HandleFunc("POST /api/machine/realtime", s.handleRealtime)
@@ -574,6 +578,61 @@ func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 		"program":    prog,
 		"simulation": simRes,
 	})
+}
+
+func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		ImageBase64 string           `json:"imageBase64"`
+		Options     raster.Options   `json:"options"`
+		Job         raster.JobConfig `json:"job"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	raw, err := base64.StdEncoding.DecodeString(req.ImageBase64)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid base64 image: "+err.Error())
+		return
+	}
+	hm, err := raster.LoadHeightMap(bytes.NewReader(raw), req.Options)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	nc, err := raster.GenerateGCode(hm, req.Job)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prog, err := gcode.Parse(strings.NewReader(nc))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	stock := sim.Stock{
+		WidthX:       hm.WidthMM,
+		DepthY:       hm.HeightMM,
+		HeightZ:      mathMax(req.Job.MaxDepthMM+2, 12),
+		ResolutionMM: mathMax(0.5, mathMax(hm.WidthMM, hm.HeightMM)/200),
+	}
+	simRes, err := sim.Simulate(prog, stock, req.Job.FinishTool.DiameterMM*0.5)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gcode":      nc,
+		"program":    prog,
+		"simulation": simRes,
+	})
+}
+
+func mathMax(a, b float64) float64 {
+	if a > b {
+		return a
+	}
+	return b
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
