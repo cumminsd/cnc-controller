@@ -19,12 +19,14 @@ An all-in-one desktop and shop-floor application that imports source files, gene
 ## 1. Source (Input) Files
 
 ### v1 Priority Formats
+
 - **SVG:** Vector paths; map colors or layers to cut depths/operations; explicit unit/DPI scale verification and Bezier-to-arc/line discretization.
 - **DXF:** Mechanical/joinery vectors; unit prompt (`mm`/`in`), duplicate-line cleanup, and open-path joining.
 - **Raster Image (Grayscale Height-Map):** Depth mapping, invert option, smoothing/denoising to prevent stair-stepping, and paired roughing/finishing passes.
 - **External G-Code (`.nc`, `.gcode`, `.tap`):** Direct import into the Simulator and Controller.
 
 ### Future Formats
+
 - `STL`, `OBJ`, `STEP`, `IGES` (3D meshes and B-Rep CAD). *(DWG intentionally excluded.)*
 
 ---
@@ -36,7 +38,13 @@ An all-in-one desktop and shop-floor application that imports source files, gene
   - [https://github.com/grbl/grbl](https://github.com/grbl/grbl)
   - [https://github.com/grblHAL](https://github.com/grblHAL)
   - [https://github.com/grblHAL/core](https://github.com/grblHAL/core)
-- **CAM Reference:** PyCAM ([https://github.com/SebKuzminsky/pycam/tree/master](https://github.com/SebKuzminsky/pycam/tree/master))
+
+- **Other GCode Generators**
+  - [https://github.com/SebKuzminsky/pycam](https://github.com/SebKuzminsky/pycam)
+- **Other GCode Senders**
+  - [https://sienci.com/gsender/](https://sienci.com/gsender/)
+  - [https://github.com/Sienci-Labs/gsender](https://github.com/Sienci-Labs/gsender)
+  - [https://github.com/winder/universal-g-code-sender](https://github.com/winder/universal-g-code-sender)
 - **Stock & Setup:** Stock dimensions (`X, Y, Z`), origin/zero placement (corner vs. center, stock top vs. spoilboard), and native project save files.
 - **Tool Library & Multi-Tool Workflows:**
   - Flat endmills, ball nose, V-bits, surfacing bits, and drills.
