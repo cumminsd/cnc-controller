@@ -85,6 +85,11 @@ func TestParseSettingAndProbe(t *testing.T) {
 	if !ok || !success || !pos.EqualApprox(machine.Axes{X: 12.5, Y: -5, Z: -18.25}, 1e-6) {
 		t.Fatalf("ParseProbe() = (%+v, %v, %v)", pos, success, ok)
 	}
+
+	rep, err := controller.ParseStatusReport("<Idle|MPos:0.000,0.000,0.000|FS:0,0|Pn:XZ>")
+	if err != nil || rep.Pins != "XZ" {
+		t.Fatalf("ParseStatusReport Pn = (%+v, %v)", rep, err)
+	}
 }
 
 func TestDescribeAlarmAndError(t *testing.T) {

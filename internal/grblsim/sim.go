@@ -82,12 +82,37 @@ func New(cfg Config) *Simulator {
 		absolute:  true,
 		unitScale: 1.0,
 		settings: map[int]float64{
+			0:   10,
+			1:   25,
+			2:   0,
+			3:   0,
+			4:   0,
+			5:   0,
+			6:   0,
+			10:  1,
+			11:  0.010,
+			12:  0.002,
+			13:  0,
+			20:  0,
+			21:  1,
+			22:  1,
+			23:  0,
+			24:  25.0,
+			25:  500.0,
+			26:  250,
+			27:  1.0,
+			30:  24000,
+			31:  0,
+			32:  0,
 			100: 80.0,
 			101: 80.0,
 			102: 400.0,
 			110: cfg.RapidMMPerMin,
 			111: cfg.RapidMMPerMin,
 			112: 1500.0,
+			120: 100.0,
+			121: 100.0,
+			122: 50.0,
 			130: cfg.MaxTravel.X,
 			131: cfg.MaxTravel.Y,
 			132: cfg.MaxTravel.Z,
@@ -314,9 +339,37 @@ func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 	}
 }
 
+func (s *Simulator) limitPinsLocked() string {
+	var pins strings.Builder
+	maxX := s.settings[130]
+	maxY := s.settings[131]
+	maxZ := s.settings[132]
+	if maxX > 0 && (s.mpos.X <= -0.5 || s.mpos.X >= maxX-0.05) {
+		pins.WriteByte('X')
+	}
+	if maxY > 0 && (s.mpos.Y <= -0.5 || s.mpos.Y >= maxY-0.05) {
+		pins.WriteByte('Y')
+	}
+	if maxZ > 0 && (s.mpos.Z >= 0.5 || s.mpos.Z <= -maxZ+0.05) {
+		pins.WriteByte('Z')
+	}
+	return pins.String()
+}
+
 func (s *Simulator) formatStatus() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	pn := s.limitPinsLocked()
+	if pn != "" {
+		return fmt.Sprintf(
+			"<%s|MPos:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f|Pn:%s>",
+			s.status,
+			s.mpos.X, s.mpos.Y, s.mpos.Z, s.mpos.A, s.mpos.B, s.mpos.C,
+			s.feedMMMin, s.spindleRPM,
+			s.wco.X, s.wco.Y, s.wco.Z,
+			pn,
+		)
+	}
 	return fmt.Sprintf(
 		"<%s|MPos:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f>",
 		s.status,

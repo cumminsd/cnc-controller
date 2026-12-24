@@ -140,5 +140,6 @@ type State struct {
 	SpindleRPM float64      `json:"spindleRpm"`
 	HeadType   ToolHeadType `json:"headType"`
 	ToolNumber int          `json:"toolNumber"`
+	Pins       string       `json:"pins,omitempty"`
 	AlarmCode  int          `json:"alarmCode,omitempty"`
 }

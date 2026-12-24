@@ -63,7 +63,10 @@ func main() {
 		log.Fatalf("failed to initialize tool library store: %v", err)
 	}
 
-	var srv *server.Server
+	var (
+		srv *server.Server
+		app *application.App
+	)
 	exePath, _ := os.Executable()
 	up, err := updater.New(updater.Config{
 		Repo:          "cumminsd/cnc-controller",
@@ -89,6 +92,37 @@ func main() {
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,
 		DialTCP:    controller.OpenTCP,
+		OpenFileDialog: func(opts server.OpenFileOptions) (string, error) {
+			if app == nil {
+				return "", fmt.Errorf("desktop dialog not initialized")
+			}
+			filters := make([]application.FileFilter, 0, len(opts.Filters))
+			for _, f := range opts.Filters {
+				filters = append(filters, application.FileFilter{DisplayName: f.DisplayName, Pattern: f.Pattern})
+			}
+			return app.Dialog.OpenFileWithOptions(&application.OpenFileDialogOptions{
+				Title:          opts.Title,
+				Directory:      opts.Directory,
+				Filters:        filters,
+				CanChooseFiles: true,
+			}).PromptForSingleSelection()
+		},
+		SaveFileDialog: func(opts server.SaveFileOptions) (string, error) {
+			if app == nil {
+				return "", fmt.Errorf("desktop dialog not initialized")
+			}
+			filters := make([]application.FileFilter, 0, len(opts.Filters))
+			for _, f := range opts.Filters {
+				filters = append(filters, application.FileFilter{DisplayName: f.DisplayName, Pattern: f.Pattern})
+			}
+			return app.Dialog.SaveFileWithOptions(&application.SaveFileDialogOptions{
+				Title:                opts.Title,
+				Directory:            opts.Directory,
+				Filename:             opts.DefaultFilename,
+				Filters:              filters,
+				CanCreateDirectories: true,
+			}).PromptForSingleSelection()
+		},
 	})
 	if err != nil {
 		log.Fatalf("failed to initialize server: %v", err)
@@ -110,7 +144,7 @@ func main() {
 		}
 	}()
 
-	app := application.New(application.Options{
+	app = application.New(application.Options{
 		Name:        "CNC Controller",
 		Description: fmt.Sprintf("All-in-one CNC CAM, 3D Simulator, and GRBL/grblHAL Controller (%s)", ver),
 		Assets: application.AssetOptions{

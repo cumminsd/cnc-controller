@@ -13,6 +13,7 @@ import (
 
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/grblsim"
+	"github.com/cumminsd/cnc-controller/internal/machine"
 )
 
 func TestVirtualGrblMotionHoldResetAndProbe(t *testing.T) {
@@ -235,5 +236,91 @@ func TestVirtualGrblPlannerBackpressureAndSpeedPct(t *testing.T) {
 	// StreamLines must wait for at least 1 move (~40ms+) before acking the 3rd.
 	if elapsed < 30*time.Millisecond {
 		t.Fatalf("StreamLines finished too fast (%v); planner backpressure did not pace stream", elapsed)
+	}
+}
+
+func TestQueryAndWriteSettings(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	sim := grblsim.New(grblsim.Config{TickInterval: 10 * time.Millisecond})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	go func() { _ = sim.Serve(ctx, ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	ctrl := controller.New(conn)
+	if err := ctrl.AcquireLock("s1"); err != nil {
+		t.Fatalf("AcquireLock: %v", err)
+	}
+	ctrl.Start(ctx)
+
+	got, err := ctrl.QuerySettings(ctx)
+	if err != nil {
+		t.Fatalf("QuerySettings: %v", err)
+	}
+	if got[130] != 300 {
+		t.Fatalf("expected $130=300, got %v", got[130])
+	}
+
+	if err := ctrl.WriteSetting(ctx, "s1", 130, 450.5); err != nil {
+		t.Fatalf("WriteSetting: %v", err)
+	}
+	got2, err := ctrl.QuerySettings(ctx)
+	if err != nil {
+		t.Fatalf("QuerySettings(2): %v", err)
+	}
+	if got2[130] != 450.5 {
+		t.Fatalf("expected updated $130=450.5, got %v", got2[130])
+	}
+}
+
+func TestDetectLimitsWithVirtualGrbl(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	sim := grblsim.New(grblsim.Config{
+		TickInterval: 5 * time.Millisecond,
+		SpeedPct:     10000,
+		MaxTravel:    machine.Axes{X: 40, Y: 30, Z: 20},
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { _ = sim.Serve(ctx, ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	ctrl := controller.New(conn)
+	if err := ctrl.AcquireLock("s1"); err != nil {
+		t.Fatalf("AcquireLock: %v", err)
+	}
+	ctrl.Start(ctx)
+
+	lim, err := ctrl.DetectLimits(ctx, "s1", controller.LimitDetectConfig{
+		StepMM:      5,
+		FeedMMMin:   6000,
+		MaxSearchMM: 100,
+		PullOffMM:   1,
+	})
+	if err != nil {
+		t.Fatalf("DetectLimits: %v", err)
+	}
+	if lim.X < 38 || lim.X > 40 || lim.Y < 28 || lim.Y > 30 || lim.Z < 18 || lim.Z > 20 {
+		t.Fatalf("unexpected detected limits: %+v", lim)
 	}
 }

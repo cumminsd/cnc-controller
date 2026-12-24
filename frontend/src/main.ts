@@ -36,7 +36,11 @@ app.innerHTML = `
     <div class="panel panel-left">
       <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
         <strong>Design File</strong>
-        <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg" />
+        <div style="display:flex; gap:8px; align-items:center;">
+          <button id="btn-design-choose-file" class="btn">Choose File…</button>
+          <span id="design-file-label" style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file selected</span>
+        </div>
+        <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg" style="display:none;" />
         <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
           Select an SVG, DXF, PNG, or JPG file to configure toolpath options.
         </div>
@@ -84,71 +88,20 @@ app.innerHTML = `
         <button id="btn-go-xy-zero" class="btn btn-primary">Go to XY Zero (Safe Z)</button>
 
         <hr style="border-color:var(--border); width:100%;">
-        <strong>Machine Profile</strong>
+        <strong>Machine</strong>
         <select id="profile-select"></select>
-        <strong>Connection</strong>
-        <select id="conn-kind">
-          <option value="serial">USB Serial</option>
-          <option value="tcp">Network (TCP / grblHAL)</option>
-        </select>
-        <input id="conn-target" placeholder="/dev/ttyUSB0 or 127.0.0.1:2323" value="/dev/ttyUSB0" />
+        <div id="run-conn-summary" style="font-size:12px; color:var(--text-muted);">Select a machine profile</div>
         <div style="display:flex; gap:8px;">
           <button id="btn-connect" class="btn btn-primary" style="flex:1;">Connect</button>
           <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
         </div>
       </div>
-      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px;">
+      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
         <div style="display:flex; justify-content:space-between; align-items:center;">
           <strong>Machine Profiles</strong>
-          <button id="cfg-machine-new" class="btn btn-icon">+ New Machine</button>
+          <button id="cfg-machine-new" class="btn btn-primary btn-icon">+ New Machine</button>
         </div>
-        <select id="cfg-machine-select"></select>
-        <div class="cfg-grid-2">
-          <label class="cfg-field">Name <input id="cfg-m-name" /></label>
-          <label class="cfg-field">Connection
-            <select id="cfg-m-conn">
-              <option value="serial">USB Serial</option>
-              <option value="tcp">Network (TCP / grblHAL)</option>
-            </select>
-          </label>
-        </div>
-        <div class="cfg-grid-2">
-          <label class="cfg-field">Port / Host <input id="cfg-m-target" /></label>
-          <label class="cfg-field">Baud Rate <input id="cfg-m-baud" type="number" value="115200" /></label>
-        </div>
-        <div class="cfg-grid-2">
-          <label class="cfg-field">Tool Head
-            <select id="cfg-m-head">
-              <option value="spindle">Spindle</option>
-              <option value="laser">Laser</option>
-              <option value="plasma">Plasma</option>
-            </select>
-          </label>
-          <label class="cfg-field">Axes Count <input id="cfg-m-axes" type="number" min="3" max="6" value="3" /></label>
-        </div>
-        <div class="cfg-grid-3">
-          <label class="cfg-field">Safe Z (mm) <input id="cfg-m-safez" type="number" step="1" /></label>
-          <label class="cfg-field">Max Feed (mm/min) <input id="cfg-m-maxfeed" type="number" step="100" /></label>
-          <label class="cfg-field">Probe Plate (mm) <input id="cfg-m-probe" type="number" step="0.1" /></label>
-        </div>
-        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
-          <input id="cfg-m-limits-en" type="checkbox" style="width:auto;" checked /> Enable Soft-Limit Envelope
-        </label>
-        <div class="cfg-grid-3">
-          <label class="cfg-field">Min X (mm) <input id="cfg-m-minx" type="number" step="1" /></label>
-          <label class="cfg-field">Min Y (mm) <input id="cfg-m-miny" type="number" step="1" /></label>
-          <label class="cfg-field">Min Z (mm) <input id="cfg-m-minz" type="number" step="1" /></label>
-        </div>
-        <div class="cfg-grid-3">
-          <label class="cfg-field">Max X (mm) <input id="cfg-m-maxx" type="number" step="1" /></label>
-          <label class="cfg-field">Max Y (mm) <input id="cfg-m-maxy" type="number" step="1" /></label>
-          <label class="cfg-field">Max Z (mm) <input id="cfg-m-maxz" type="number" step="1" /></label>
-        </div>
-        <div style="display:flex; gap:8px;">
-          <button id="cfg-machine-save" class="btn btn-primary" style="flex:1;">Save Machine</button>
-          <button id="cfg-machine-del" class="btn btn-stop">Delete</button>
-        </div>
-        <div id="cfg-machine-msg" style="font-size:12px; color:var(--text-muted);"></div>
+        <div id="cfg-machine-list" class="cfg-list"></div>
       </div>
     </div>
 
@@ -333,22 +286,136 @@ app.innerHTML = `
         </div>
       </div>
 
-      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
+      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
           <strong>Tool Library</strong>
-          <button id="cfg-tool-new" class="btn btn-icon">+ New Tool</button>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select id="cfg-tool-filter" style="width:auto; padding:4px 26px 4px 8px; font-size:12px;">
+              <option value="all">All Types</option>
+              <option value="flat">Flat Endmills</option>
+              <option value="ball">Ball Nose</option>
+              <option value="vbit">V-Bits</option>
+              <option value="surfacing">Surfacing</option>
+              <option value="drill">Drills</option>
+            </select>
+            <button id="cfg-tool-new" class="btn btn-primary btn-icon">+ New Tool</button>
+          </div>
         </div>
-        <div class="cfg-grid-2">
-          <select id="cfg-tool-filter">
-            <option value="all">All Tool Types</option>
-            <option value="flat">Flat Endmills</option>
-            <option value="ball">Ball Nose</option>
-            <option value="vbit">V-Bits</option>
-            <option value="surfacing">Surfacing</option>
-            <option value="drill">Drills</option>
-          </select>
-          <select id="cfg-tool-select"></select>
+        <div id="cfg-tool-list" class="cfg-list"></div>
+      </div>
+
+      <strong data-modes="design sim run">Console</strong>
+      <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:140px;"></div>
+    </div>
+  </div>
+
+  <!-- MACHINE EDIT MODAL -->
+  <div id="machine-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-header">
+        <strong id="machine-modal-title">Edit Machine Profile</strong>
+        <div style="display:flex; gap:6px;">
+          <button id="m-tab-profile" class="btn btn-icon btn-primary">Profile</button>
+          <button id="m-tab-grbl" class="btn btn-icon">GRBL Settings ($$)</button>
+          <button id="machine-modal-close" class="btn btn-icon">✕</button>
         </div>
+      </div>
+      <div class="modal-body">
+        <div id="m-pane-profile" style="display:flex; flex-direction:column; gap:10px;">
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Name <input id="cfg-m-name" /></label>
+            <label class="cfg-field">Connection
+              <select id="cfg-m-conn">
+                <option value="serial">USB Serial</option>
+                <option value="tcp">Network (TCP / grblHAL)</option>
+              </select>
+            </label>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 110px auto; gap:8px; align-items:end;">
+            <label class="cfg-field"><span id="cfg-m-target-label">USB Serial Port</span>
+              <div id="cfg-m-serial-wrap" style="display:flex; gap:6px; align-items:center;">
+                <select id="cfg-m-serial-port" style="flex:1;"></select>
+                <button id="cfg-m-refresh-ports" class="btn btn-icon" type="button" title="Refresh USB Serial Ports">↻</button>
+              </div>
+              <input id="cfg-m-target" placeholder="/dev/ttyUSB0 or 127.0.0.1:2323" />
+            </label>
+            <label id="cfg-m-baud-wrap" class="cfg-field">Baud Rate <input id="cfg-m-baud" type="number" value="115200" /></label>
+            <button id="cfg-m-test-conn" class="btn btn-icon" type="button" style="height:33px;">Test Connection</button>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Tool Head
+              <select id="cfg-m-head">
+                <option value="spindle">Spindle</option>
+                <option value="laser">Laser</option>
+                <option value="plasma">Plasma</option>
+              </select>
+            </label>
+            <label class="cfg-field">Axes Count <input id="cfg-m-axes" type="number" min="3" max="6" value="3" /></label>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Safe Z (mm) <input id="cfg-m-safez" type="number" step="1" /></label>
+            <label class="cfg-field">Max Feed (mm/min) <input id="cfg-m-maxfeed" type="number" step="100" /></label>
+            <label class="cfg-field">Probe Plate (mm) <input id="cfg-m-probe" type="number" step="0.1" /></label>
+          </div>
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+              <input id="cfg-m-limits-en" type="checkbox" style="width:auto;" checked /> Enable Soft-Limit Envelope
+            </label>
+            <button id="cfg-m-detect-limits" class="btn btn-icon" title="Home ($H) and measure limit switches">Auto-Detect Limits</button>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Min X (mm) <input id="cfg-m-minx" type="number" step="1" /></label>
+            <label class="cfg-field">Min Y (mm) <input id="cfg-m-miny" type="number" step="1" /></label>
+            <label class="cfg-field">Min Z (mm) <input id="cfg-m-minz" type="number" step="1" /></label>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Max X (mm) <input id="cfg-m-maxx" type="number" step="1" /></label>
+            <label class="cfg-field">Max Y (mm) <input id="cfg-m-maxy" type="number" step="1" /></label>
+            <label class="cfg-field">Max Z (mm) <input id="cfg-m-maxz" type="number" step="1" /></label>
+          </div>
+        </div>
+
+        <div id="m-pane-grbl" style="display:none; flex-direction:column; gap:10px;">
+          <div style="display:flex; gap:6px; flex-wrap:wrap; align-items:center;">
+            <button id="cfg-grbl-read" class="btn btn-primary btn-icon">Read ($$)</button>
+            <button id="cfg-grbl-write" class="btn btn-resume btn-icon">Write Changed</button>
+            <button id="cfg-grbl-import-limits" class="btn btn-icon">Import $130–$132</button>
+            <button id="cfg-grbl-backup" class="btn btn-icon">Export Backup</button>
+            <button id="cfg-grbl-restore" class="btn btn-icon">Import Backup</button>
+            <input id="cfg-grbl-restore-file" type="file" accept=".grbl,.txt,.nc,.json" style="display:none;" />
+          </div>
+          <div id="cfg-grbl-msg" style="font-size:12px; color:var(--text-muted);">
+            Connect to a machine in Run / Control to read and update GRBL EEPROM settings.
+          </div>
+          <div style="flex:1; min-height:290px; max-height:330px; overflow-y:auto; border:1px solid var(--border); border-radius:6px;">
+            <table class="grbl-table">
+              <thead>
+                <tr><th>$</th><th>Setting</th><th>Unit</th><th>Value</th></tr>
+              </thead>
+              <tbody id="cfg-grbl-tbody"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="cfg-machine-msg" style="font-size:12px; color:var(--text-muted);"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button id="cfg-machine-del" class="btn btn-stop">Delete</button>
+        <div style="display:flex; gap:8px;">
+          <button id="cfg-machine-cancel" class="btn">Cancel</button>
+          <button id="cfg-machine-save" class="btn btn-primary">Save Machine</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TOOL EDIT MODAL -->
+  <div id="tool-modal" class="modal-backdrop">
+    <div class="modal-card">
+      <div class="modal-header">
+        <strong id="tool-modal-title">Edit Tool</strong>
+        <button id="tool-modal-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body">
         <div class="cfg-grid-2">
           <label class="cfg-field">Name <input id="cfg-t-name" /></label>
           <label class="cfg-field">Type
@@ -381,15 +448,15 @@ app.innerHTML = `
           <label class="cfg-field">Spindle RPM <input id="cfg-t-rpm" type="number" step="500" /></label>
         </div>
         <label class="cfg-field">Notes <input id="cfg-t-notes" /></label>
-        <div style="display:flex; gap:8px;">
-          <button id="cfg-tool-save" class="btn btn-primary" style="flex:1;">Save Tool</button>
-          <button id="cfg-tool-del" class="btn btn-stop">Delete</button>
-        </div>
         <div id="cfg-tool-msg" style="font-size:12px; color:var(--text-muted);"></div>
       </div>
-
-      <strong data-modes="design sim run">Console</strong>
-      <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:140px;"></div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button id="cfg-tool-del" class="btn btn-stop">Delete</button>
+        <div style="display:flex; gap:8px;">
+          <button id="cfg-tool-cancel" class="btn">Cancel</button>
+          <button id="cfg-tool-save" class="btn btn-primary">Save Tool</button>
+        </div>
+      </div>
     </div>
   </div>
 `;
@@ -405,6 +472,8 @@ let simInUse = false;
 let runInUse = false;
 let currentMachineStatus = 'Disconnected';
 let waitingToolChange = false;
+let wantAutoReconnect = false;
+let reconnectInFlight = false;
 let runTotalLines = 0;
 let runStreamedLines = 0;
 
@@ -441,12 +510,10 @@ function updateControlStates(): void {
   const connected = currentMachineStatus !== 'Disconnected';
   const running = currentMachineStatus === 'Run';
   const held = currentMachineStatus === 'Hold';
-  const connTarget = (document.getElementById('conn-target') as HTMLInputElement).value.trim();
-  setDisabled('btn-connect', connected || !connTarget);
+  const hasTarget = Boolean(activeProfile?.target?.trim());
+  setDisabled('btn-connect', connected || !hasTarget);
   setDisabled('btn-disconnect', !connected);
   setDisabled('profile-select', connected);
-  setDisabled('conn-kind', connected);
-  setDisabled('conn-target', connected);
 
   setDisabled('btn-stream', currentMachineStatus !== 'Idle' || !runGcode);
   setDisabled('btn-load-gcode-run', running || held);
@@ -466,7 +533,12 @@ function updateControlStates(): void {
   // Topbar OTA guard
   setDisabled('btn-update', connected);
 
-  // Configure
+  // GRBL $$ settings & modal delete guards
+  setDisabled('cfg-grbl-read', !connected);
+  setDisabled('cfg-grbl-write', !connected || loadedGrblSettings.length === 0);
+  setDisabled('cfg-grbl-import-limits', loadedGrblSettings.length === 0);
+  setDisabled('cfg-grbl-backup', loadedGrblSettings.length === 0);
+  setDisabled('cfg-m-detect-limits', !connected || running || held);
   setDisabled('cfg-machine-del', !editingMachineId || loadedProfiles.length <= 1);
   setDisabled('cfg-tool-del', !editingToolId);
 }
@@ -525,7 +597,6 @@ document.getElementById('run-gcode')!.addEventListener('input', () => {
   updateControlStates();
 });
 
-document.getElementById('conn-target')!.addEventListener('input', updateControlStates);
 document.getElementById('cam-layers')!.addEventListener('change', updateControlStates);
 
 function getSimSpeedPct(): number {
@@ -669,18 +740,28 @@ function setMachineStatusUI(status: string): void {
 }
 
 document.getElementById('btn-connect')!.addEventListener('click', async () => {
-  const kind = (document.getElementById('conn-kind') as HTMLSelectElement).value;
-  const target = (document.getElementById('conn-target') as HTMLInputElement).value;
+  if (!activeProfile) return;
+  const kind = activeProfile.connectionKind || 'serial';
+  const target = activeProfile.target;
+  const baudRate = activeProfile.baudRate || 115200;
   try {
-    const res = await postJSON('/api/machine/connect', { sessionId, kind, target, baudRate: 115200 });
+    const res = await postJSON('/api/machine/connect', {
+      sessionId,
+      profileId: activeProfile.id,
+      kind,
+      target,
+      baudRate,
+    });
     setMachineStatusUI(res.state?.status || 'Idle');
-    log(`Connected (${kind}: ${target})`);
+    wantAutoReconnect = true;
+    log(`Connected to ${activeProfile.name} (${kind}: ${target})`);
   } catch (err) {
     log(`Connect failed: ${(err as Error).message}`);
   }
 });
 
 document.getElementById('btn-disconnect')!.addEventListener('click', async () => {
+  wantAutoReconnect = false;
   await postJSON('/api/machine/disconnect', {});
   setMachineStatusUI('Disconnected');
   log('Disconnected');
@@ -852,54 +933,145 @@ async function inspectGCodeMetadata(gcode: string): Promise<void> {
   }
 }
 
-document.getElementById('btn-save-gcode')!.addEventListener('click', () => {
+interface NativeFileFilter {
+  displayName: string;
+  pattern: string;
+}
+
+async function openNativeFile(
+  category: 'design' | 'gcode' | 'eeprom',
+  title: string,
+  filters: NativeFileFilter[]
+): Promise<{ supported: boolean; canceled?: boolean; path?: string; fileName?: string; ext?: string; content?: string; base64?: string }> {
+  const res = await fetch('/api/files/open', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category, title, filters }),
+  });
+  if (res.status === 501) return { supported: false };
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return { supported: true, ...data };
+}
+
+async function saveNativeFile(
+  category: 'gcode' | 'eeprom',
+  title: string,
+  defaultFilename: string,
+  filters: NativeFileFilter[],
+  content: string
+): Promise<{ supported: boolean; canceled?: boolean; path?: string; fileName?: string }> {
+  const res = await fetch('/api/files/save', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ category, title, defaultFilename, filters, content }),
+  });
+  if (res.status === 501) return { supported: false };
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || res.statusText);
+  return { supported: true, ...data };
+}
+
+function downloadFallback(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const gcodeFilters: NativeFileFilter[] = [
+  { displayName: 'G-Code Files (*.nc, *.gcode, *.tap)', pattern: '*.nc;*.gcode;*.tap;*.txt' },
+  { displayName: 'All Files (*.*)', pattern: '*.*' },
+];
+
+document.getElementById('btn-save-gcode')!.addEventListener('click', async () => {
   const gcode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value;
   if (!gcode.trim()) {
     log('No G-code to save');
     return;
   }
-  const blob = new Blob([gcode], { type: 'text/plain;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = currentSourcePath
+  const defaultName = currentSourcePath
     ? `${currentSourcePath.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '')}.nc`
     : 'toolpath.nc';
-  a.click();
-  URL.revokeObjectURL(url);
-  log(`Saved G-code as ${a.download}`);
+  try {
+    const res = await saveNativeFile('gcode', 'Save G-Code', defaultName, gcodeFilters, gcode);
+    if (!res.supported) {
+      downloadFallback(defaultName, gcode);
+      log(`Saved G-code as ${defaultName}`);
+      return;
+    }
+    if (!res.canceled) {
+      log(`Saved G-code to ${res.path}`);
+    }
+  } catch (err) {
+    log(`Save G-code failed: ${(err as Error).message}`);
+  }
 });
 
-const simGcodeFileInput = document.getElementById('sim-gcode-file') as HTMLInputElement;
-document.getElementById('btn-load-gcode-sim')!.addEventListener('click', () => simGcodeFileInput.click());
-simGcodeFileInput.addEventListener('change', async () => {
-  const file = simGcodeFileInput.files?.[0];
-  if (!file) return;
-  const text = await file.text();
+async function handleLoadedSimGCode(name: string, text: string): Promise<void> {
   simViewport.stopPlayback();
   (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = text;
   simInUse = true;
   simDirty = true;
-  log(`Loaded Simulate G-code: ${file.name} (${text.split('\n').length} lines)`);
+  log(`Loaded Simulate G-code: ${name} (${text.split('\n').length} lines)`);
   await inspectGCodeMetadata(text);
   await parseAndSimulate(false);
+}
+
+async function handleLoadedRunGCode(name: string, text: string): Promise<void> {
+  runInUse = true;
+  log(`Loaded Run G-code: ${name} (${text.split('\n').length} lines)`);
+  await loadRunGCode(text);
+}
+
+const simGcodeFileInput = document.getElementById('sim-gcode-file') as HTMLInputElement;
+document.getElementById('btn-load-gcode-sim')!.addEventListener('click', async () => {
+  try {
+    const res = await openNativeFile('gcode', 'Open G-Code for Simulation', gcodeFilters);
+    if (!res.supported) {
+      simGcodeFileInput.click();
+      return;
+    }
+    if (!res.canceled && res.content !== undefined) {
+      await handleLoadedSimGCode(res.path || res.fileName || 'job.nc', res.content);
+    }
+  } catch (err) {
+    log(`Open G-code failed: ${(err as Error).message}`);
+  }
+});
+simGcodeFileInput.addEventListener('change', async () => {
+  const file = simGcodeFileInput.files?.[0];
+  if (!file) return;
+  await handleLoadedSimGCode(file.name, await file.text());
   simGcodeFileInput.value = '';
 });
 
 const runGcodeFileInput = document.getElementById('run-gcode-file') as HTMLInputElement;
-document.getElementById('btn-load-gcode-run')!.addEventListener('click', () => runGcodeFileInput.click());
+document.getElementById('btn-load-gcode-run')!.addEventListener('click', async () => {
+  if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
+    log('Cannot load a new Run job while machine is running or paused.');
+    return;
+  }
+  try {
+    const res = await openNativeFile('gcode', 'Open G-Code to Run', gcodeFilters);
+    if (!res.supported) {
+      runGcodeFileInput.click();
+      return;
+    }
+    if (!res.canceled && res.content !== undefined) {
+      await handleLoadedRunGCode(res.path || res.fileName || 'job.nc', res.content);
+    }
+  } catch (err) {
+    log(`Open G-code failed: ${(err as Error).message}`);
+  }
+});
 runGcodeFileInput.addEventListener('change', async () => {
   const file = runGcodeFileInput.files?.[0];
   if (!file) return;
-  if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
-    log('Cannot load a new Run job while machine is running or paused.');
-    runGcodeFileInput.value = '';
-    return;
-  }
-  const text = await file.text();
-  runInUse = true;
-  log(`Loaded Run G-code: ${file.name} (${text.split('\n').length} lines)`);
-  await loadRunGCode(text);
+  await handleLoadedRunGCode(file.name, await file.text());
   runGcodeFileInput.value = '';
 });
 
@@ -1038,16 +1210,27 @@ interface ToolDefinition {
   notes?: string;
 }
 
+interface GrblSettingRow {
+  id: number;
+  value: number;
+  name: string;
+  unit?: string;
+}
+
 const profileSelect = document.getElementById('profile-select') as HTMLSelectElement;
-const cfgMachineSelect = document.getElementById('cfg-machine-select') as HTMLSelectElement;
+const cfgMachineList = document.getElementById('cfg-machine-list')!;
 const cfgToolFilter = document.getElementById('cfg-tool-filter') as HTMLSelectElement;
-const cfgToolSelect = document.getElementById('cfg-tool-select') as HTMLSelectElement;
+const cfgToolList = document.getElementById('cfg-tool-list')!;
 const camToolSelect = document.getElementById('cam-tool-select') as HTMLSelectElement;
 const rasterToolSelect = document.getElementById('raster-tool-select') as HTMLSelectElement;
+
+const machineModal = document.getElementById('machine-modal')!;
+const toolModal = document.getElementById('tool-modal')!;
 
 let loadedProfiles: MachineProfile[] = [];
 let activeProfile: MachineProfile | null = null;
 let loadedTools: ToolDefinition[] = [];
+let loadedGrblSettings: GrblSettingRow[] = [];
 let editingMachineId = '';
 let editingToolId = '';
 
@@ -1062,13 +1245,97 @@ function setVal(id: string, val: string | number): void {
 
 function applyProfile(p: MachineProfile): void {
   activeProfile = p;
-  setVal('conn-kind', p.connectionKind || 'serial');
-  setVal('conn-target', p.target || '');
+  const summary = document.getElementById('run-conn-summary');
+  if (summary) {
+    summary.textContent = `${(p.connectionKind || 'serial').toUpperCase()} · ${p.target} (${p.baudRate || 115200})`;
+  }
   if (profileSelect.value !== p.id) profileSelect.value = p.id;
+  updateControlStates();
 }
 
-function populateMachineForm(p: MachineProfile | null): void {
+function setMachineModalTab(tab: 'profile' | 'grbl'): void {
+  document.getElementById('m-pane-profile')!.style.display = tab === 'profile' ? 'flex' : 'none';
+  document.getElementById('m-pane-grbl')!.style.display = tab === 'grbl' ? 'flex' : 'none';
+  document.getElementById('m-tab-profile')!.classList.toggle('btn-primary', tab === 'profile');
+  document.getElementById('m-tab-grbl')!.classList.toggle('btn-primary', tab === 'grbl');
+}
+
+async function syncMachineConnFields(isKindSwitch: boolean): Promise<void> {
+  const kind = (document.getElementById('cfg-m-conn') as HTMLSelectElement).value;
+  const serialWrap = document.getElementById('cfg-m-serial-wrap')!;
+  const serialSel = document.getElementById('cfg-m-serial-port') as HTMLSelectElement;
+  const targetInput = document.getElementById('cfg-m-target') as HTMLInputElement;
+  const targetLabel = document.getElementById('cfg-m-target-label')!;
+  const baudWrap = document.getElementById('cfg-m-baud-wrap')!;
+
+  if (kind === 'serial') {
+    targetLabel.textContent = 'USB Serial Port';
+    serialWrap.style.display = 'flex';
+    baudWrap.style.display = 'flex';
+
+    let ports: string[] = [];
+    try {
+      const res = await fetch('/api/ports');
+      const d = await res.json();
+      ports = Array.isArray(d.ports) ? d.ports : [];
+    } catch {
+      ports = [];
+    }
+
+    const cur = targetInput.value.trim();
+    const looksLikeTcp = cur === '' || (cur.includes(':') && !cur.startsWith('/dev/') && !/^COM\d+/i.test(cur));
+    const nextVal = isKindSwitch && looksLikeTcp ? (ports[0] || '/dev/ttyUSB0') : (cur || ports[0] || '/dev/ttyUSB0');
+    targetInput.value = nextVal;
+
+    const opts = ports.map((p) => `<option value="${p}">${p}</option>`);
+    opts.push('<option value="__custom__">Custom path…</option>');
+    serialSel.innerHTML = opts.join('');
+
+    if (ports.includes(nextVal)) {
+      serialSel.value = nextVal;
+      targetInput.style.display = 'none';
+    } else {
+      serialSel.value = '__custom__';
+      targetInput.style.display = 'block';
+    }
+  } else {
+    targetLabel.textContent = 'Host : Port';
+    serialWrap.style.display = 'none';
+    baudWrap.style.display = 'none';
+    targetInput.style.display = 'block';
+
+    const cur = targetInput.value.trim();
+    const looksLikeSerial = cur === '' || cur.startsWith('/dev/') || /^COM\d+/i.test(cur);
+    if (isKindSwitch && looksLikeSerial) {
+      targetInput.value = '127.0.0.1:2323';
+    }
+  }
+}
+
+document.getElementById('cfg-m-conn')!.addEventListener('change', () => {
+  syncMachineConnFields(true);
+});
+
+document.getElementById('cfg-m-refresh-ports')!.addEventListener('click', () => {
+  syncMachineConnFields(false);
+});
+
+document.getElementById('cfg-m-serial-port')!.addEventListener('change', () => {
+  const serialSel = document.getElementById('cfg-m-serial-port') as HTMLSelectElement;
+  const targetInput = document.getElementById('cfg-m-target') as HTMLInputElement;
+  if (serialSel.value === '__custom__') {
+    targetInput.style.display = 'block';
+    targetInput.focus();
+  } else {
+    targetInput.value = serialSel.value;
+    targetInput.style.display = 'none';
+  }
+});
+
+function openMachineModal(p: MachineProfile | null): void {
   editingMachineId = p?.id ?? '';
+  document.getElementById('machine-modal-title')!.textContent = p ? `Edit Machine: ${p.name}` : 'New Machine Profile';
+  document.getElementById('cfg-machine-msg')!.textContent = '';
   setVal('cfg-m-name', p?.name ?? '');
   setVal('cfg-m-conn', p?.connectionKind ?? 'serial');
   setVal('cfg-m-target', p?.target ?? '/dev/ttyUSB0');
@@ -1085,25 +1352,61 @@ function populateMachineForm(p: MachineProfile | null): void {
   setVal('cfg-m-maxx', p?.limits?.max?.x ?? 300);
   setVal('cfg-m-maxy', p?.limits?.max?.y ?? 300);
   setVal('cfg-m-maxz', p?.limits?.max?.z ?? 0);
+  setMachineModalTab('profile');
+  machineModal.classList.add('open');
+  syncMachineConnFields(false);
   updateControlStates();
+}
+
+function closeMachineModal(): void {
+  machineModal.classList.remove('open');
+}
+
+function renderMachineList(): void {
+  cfgMachineList.innerHTML = loadedProfiles
+    .map((p) => {
+      const spanX = (p.limits?.max?.x ?? 0) - (p.limits?.min?.x ?? 0);
+      const spanY = (p.limits?.max?.y ?? 0) - (p.limits?.min?.y ?? 0);
+      const spanZ = (p.limits?.max?.z ?? 0) - (p.limits?.min?.z ?? 0);
+      const sub = `${p.connectionKind.toUpperCase()} (${p.target}) · ${spanX}×${spanY}×${spanZ}mm · ${p.axesCount}A`;
+      return `<div class="cfg-item cfg-m-row" data-id="${p.id}" title="Double-click to edit">
+        <div class="cfg-item-info">
+          <div class="cfg-item-title">${p.name}</div>
+          <div class="cfg-item-sub">${sub}</div>
+        </div>
+        <button class="btn btn-icon cfg-m-edit" data-id="${p.id}" title="Edit Machine">✎</button>
+      </div>`;
+    })
+    .join('');
+
+  cfgMachineList.querySelectorAll<HTMLElement>('.cfg-m-row').forEach((row) => {
+    row.addEventListener('dblclick', () => {
+      const found = loadedProfiles.find((p) => p.id === row.dataset.id);
+      if (found) openMachineModal(found);
+    });
+  });
+  cfgMachineList.querySelectorAll<HTMLButtonElement>('.cfg-m-edit').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const found = loadedProfiles.find((p) => p.id === btn.dataset.id);
+      if (found) openMachineModal(found);
+    });
+  });
 }
 
 function renderProfileSelects(selectId?: string): void {
   const opts = loadedProfiles.map((p) => `<option value="${p.id}">${p.name}</option>`).join('');
   profileSelect.innerHTML = opts;
-  cfgMachineSelect.innerHTML = opts;
   const targetId = selectId && loadedProfiles.some((p) => p.id === selectId)
     ? selectId
     : loadedProfiles[0]?.id;
   if (targetId) {
     const found = loadedProfiles.find((p) => p.id === targetId)!;
     profileSelect.value = found.id;
-    cfgMachineSelect.value = found.id;
     applyProfile(found);
-    populateMachineForm(found);
-  } else {
-    populateMachineForm(null);
   }
+  renderMachineList();
+  updateControlStates();
 }
 
 async function refreshProfiles(selectId?: string): Promise<void> {
@@ -1118,15 +1421,11 @@ profileSelect.addEventListener('change', () => {
   if (found) applyProfile(found);
 });
 
-cfgMachineSelect.addEventListener('change', () => {
-  const found = loadedProfiles.find((p) => p.id === cfgMachineSelect.value);
-  if (found) populateMachineForm(found);
-});
-
-document.getElementById('cfg-machine-new')!.addEventListener('click', () => {
-  populateMachineForm(null);
-  document.getElementById('cfg-machine-msg')!.textContent = 'Enter details for new machine and click Save Machine.';
-});
+document.getElementById('cfg-machine-new')!.addEventListener('click', () => openMachineModal(null));
+document.getElementById('machine-modal-close')!.addEventListener('click', closeMachineModal);
+document.getElementById('cfg-machine-cancel')!.addEventListener('click', closeMachineModal);
+document.getElementById('m-tab-profile')!.addEventListener('click', () => setMachineModalTab('profile'));
+document.getElementById('m-tab-grbl')!.addEventListener('click', () => setMachineModalTab('grbl'));
 
 document.getElementById('cfg-machine-save')!.addEventListener('click', async () => {
   const name = (document.getElementById('cfg-m-name') as HTMLInputElement).value.trim();
@@ -1155,7 +1454,8 @@ document.getElementById('cfg-machine-save')!.addEventListener('click', async () 
   try {
     await postJSON('/api/profiles', payload);
     await refreshProfiles(id);
-    document.getElementById('cfg-machine-msg')!.textContent = `Saved machine "${name}".`;
+    closeMachineModal();
+    log(`Saved machine "${name}".`);
   } catch (err) {
     document.getElementById('cfg-machine-msg')!.textContent = `Save failed: ${(err as Error).message}`;
   }
@@ -1163,19 +1463,262 @@ document.getElementById('cfg-machine-save')!.addEventListener('click', async () 
 
 document.getElementById('cfg-machine-del')!.addEventListener('click', async () => {
   if (!editingMachineId) return;
+  const found = loadedProfiles.find((p) => p.id === editingMachineId);
+  if (!window.confirm(`Delete machine profile "${found?.name || editingMachineId}"?`)) return;
   try {
     const res = await fetch(`/api/profiles/${encodeURIComponent(editingMachineId)}`, { method: 'DELETE' });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
     await refreshProfiles();
-    document.getElementById('cfg-machine-msg')!.textContent = 'Deleted machine profile.';
+    closeMachineModal();
+    log(`Deleted machine "${found?.name || editingMachineId}".`);
   } catch (err) {
     document.getElementById('cfg-machine-msg')!.textContent = `Delete failed: ${(err as Error).message}`;
   }
 });
 
-function populateToolForm(t: ToolDefinition | null): void {
+function renderGrblTable(): void {
+  const tbody = document.getElementById('cfg-grbl-tbody')!;
+  tbody.innerHTML = loadedGrblSettings
+    .map(
+      (s) => `<tr>
+        <td><strong>$${s.id}</strong></td>
+        <td>${s.name}</td>
+        <td style="color:var(--text-muted);">${s.unit || ''}</td>
+        <td><input type="number" step="any" class="grbl-val-input" data-id="${s.id}" data-orig="${s.value}" value="${s.value}" /></td>
+      </tr>`
+    )
+    .join('');
+}
+
+document.getElementById('cfg-grbl-read')!.addEventListener('click', async () => {
+  const msgEl = document.getElementById('cfg-grbl-msg')!;
+  msgEl.textContent = 'Reading $$ from machine...';
+  try {
+    const res = await fetch('/api/machine/settings');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    loadedGrblSettings = data.settings || [];
+    renderGrblTable();
+    msgEl.textContent = `Loaded ${loadedGrblSettings.length} GRBL settings.`;
+    updateControlStates();
+  } catch (err) {
+    msgEl.textContent = `Read failed: ${(err as Error).message}`;
+  }
+});
+
+document.getElementById('cfg-grbl-import-limits')!.addEventListener('click', () => {
+  const byId = new Map(loadedGrblSettings.map((s) => [s.id, s.value]));
+  const x = byId.get(130);
+  const y = byId.get(131);
+  const z = byId.get(132);
+  if (x !== undefined) {
+    setVal('cfg-m-minx', 0);
+    setVal('cfg-m-maxx', x);
+  }
+  if (y !== undefined) {
+    setVal('cfg-m-miny', 0);
+    setVal('cfg-m-maxy', y);
+  }
+  if (z !== undefined) {
+    setVal('cfg-m-minz', -Math.abs(z));
+    setVal('cfg-m-maxz', 0);
+  }
+  document.getElementById('cfg-grbl-msg')!.textContent =
+    `Imported travel limits from GRBL ($130=${x ?? '?'}, $131=${y ?? '?'}, $132=${z ?? '?'}). Click Save Machine to keep.`;
+  setMachineModalTab('profile');
+});
+
+document.getElementById('cfg-m-test-conn')!.addEventListener('click', async () => {
+  const kind = (document.getElementById('cfg-m-conn') as HTMLSelectElement).value;
+  const target = (document.getElementById('cfg-m-target') as HTMLInputElement).value.trim();
+  const baudRate = valNum('cfg-m-baud', 115200);
+  const msgEl = document.getElementById('cfg-machine-msg')!;
+  msgEl.textContent = `Testing connection to ${target}...`;
+  try {
+    const res = await postJSON('/api/machine/test-connection', { kind, target, baudRate });
+    msgEl.textContent = res.message || `Connection succeeded (${target})`;
+  } catch (err) {
+    msgEl.textContent = `Connection test failed: ${(err as Error).message}`;
+  }
+});
+
+document.getElementById('cfg-m-detect-limits')!.addEventListener('click', async () => {
+  if (
+    !window.confirm(
+      'Ensure the work area is clear and limit switches are wired.\n\nThis will home ($H) the machine and slowly step Z, X, and Y to their far limit switches to measure travel.'
+    )
+  ) {
+    return;
+  }
+  const msgEl = document.getElementById('cfg-machine-msg')!;
+  msgEl.textContent = 'Detecting limits (homing and probing switches)...';
+  try {
+    const res = await postJSON('/api/machine/detect-limits', {
+      sessionId,
+      config: { stepMm: 2, feedMmPerMin: 600, maxSearchMm: 2000 },
+    });
+    const lim = res.limits;
+    setVal('cfg-m-minx', 0);
+    setVal('cfg-m-maxx', lim.x);
+    setVal('cfg-m-miny', 0);
+    setVal('cfg-m-maxy', lim.y);
+    setVal('cfg-m-minz', -Math.abs(lim.z));
+    setVal('cfg-m-maxz', 0);
+    msgEl.textContent = `Detected limits: X=${lim.x}mm, Y=${lim.y}mm, Z=${lim.z}mm (saved to GRBL $130-$132). Click Save Machine to update profile.`;
+  } catch (err) {
+    msgEl.textContent = `Auto-detect failed: ${(err as Error).message}`;
+  }
+});
+
+const eepromFilters: NativeFileFilter[] = [
+  { displayName: 'GRBL EEPROM Backup (*.grbl, *.txt, *.json)', pattern: '*.grbl;*.txt;*.nc;*.json' },
+  { displayName: 'All Files (*.*)', pattern: '*.*' },
+];
+
+document.getElementById('cfg-grbl-backup')!.addEventListener('click', async () => {
+  const rows: string[] = [];
+  const name = (document.getElementById('cfg-m-name') as HTMLInputElement).value.trim() || 'cnc-machine';
+  rows.push(`; GRBL EEPROM Backup for ${name}`);
+  rows.push(`; Exported ${new Date().toISOString()}`);
+  document.querySelectorAll<HTMLInputElement>('.grbl-val-input').forEach((inp) => {
+    rows.push(`$${inp.dataset.id}=${inp.value}`);
+  });
+  const content = rows.join('\n') + '\n';
+  const defaultName = `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}-eeprom.grbl`;
+  try {
+    const res = await saveNativeFile('eeprom', 'Export GRBL EEPROM Backup', defaultName, eepromFilters, content);
+    if (!res.supported) {
+      downloadFallback(defaultName, content);
+      document.getElementById('cfg-grbl-msg')!.textContent = `Exported EEPROM backup as ${defaultName}.`;
+      return;
+    }
+    if (!res.canceled) {
+      document.getElementById('cfg-grbl-msg')!.textContent = `Exported EEPROM backup to ${res.path}.`;
+    }
+  } catch (err) {
+    document.getElementById('cfg-grbl-msg')!.textContent = `Backup failed: ${(err as Error).message}`;
+  }
+});
+
+function applyEepromBackupText(fileName: string, text: string): void {
+  const parsed = new Map<number, number>();
+  if (fileName.toLowerCase().endsWith('.json')) {
+    try {
+      const obj = JSON.parse(text);
+      const list = Array.isArray(obj) ? obj : obj.settings || obj;
+      if (Array.isArray(list)) {
+        for (const item of list) {
+          if (typeof item.id === 'number' && typeof item.value === 'number') parsed.set(item.id, item.value);
+        }
+      } else if (list && typeof list === 'object') {
+        for (const [k, v] of Object.entries(list)) {
+          const id = parseInt(k.replace(/^\$/, ''), 10);
+          const val = Number(v);
+          if (Number.isFinite(id) && Number.isFinite(val)) parsed.set(id, val);
+        }
+      }
+    } catch (err) {
+      document.getElementById('cfg-grbl-msg')!.textContent = `Invalid JSON backup: ${(err as Error).message}`;
+      return;
+    }
+  } else {
+    for (const raw of text.split(/\r?\n/)) {
+      const m = raw.trim().match(/^\$(\d+)\s*=\s*([+-]?\d+(?:\.\d+)?)/);
+      if (m) parsed.set(parseInt(m[1], 10), parseFloat(m[2]));
+    }
+  }
+
+  if (parsed.size === 0) {
+    document.getElementById('cfg-grbl-msg')!.textContent = 'No valid $id=value settings found in backup file.';
+    return;
+  }
+
+  const existingById = new Map(loadedGrblSettings.map((s) => [s.id, s]));
+  for (const [id, value] of parsed.entries()) {
+    const existing = existingById.get(id);
+    if (existing) {
+      existing.value = value;
+    } else {
+      loadedGrblSettings.push({ id, value, name: `Setting $${id}` });
+    }
+  }
+  loadedGrblSettings.sort((a, b) => a.id - b.id);
+  renderGrblTable();
+  document.querySelectorAll<HTMLInputElement>('.grbl-val-input').forEach((inp) => {
+    const id = parseInt(inp.dataset.id || '-1', 10);
+    if (parsed.has(id)) {
+      inp.dataset.orig = '';
+    }
+  });
+  updateControlStates();
+  document.getElementById('cfg-grbl-msg')!.textContent =
+    `Imported ${parsed.size} settings from ${fileName}. Review and click "Write Changed" to flash EEPROM.`;
+}
+
+const grblRestoreInput = document.getElementById('cfg-grbl-restore-file') as HTMLInputElement;
+document.getElementById('cfg-grbl-restore')!.addEventListener('click', async () => {
+  try {
+    const res = await openNativeFile('eeprom', 'Import GRBL EEPROM Backup', eepromFilters);
+    if (!res.supported) {
+      grblRestoreInput.click();
+      return;
+    }
+    if (!res.canceled && res.content !== undefined) {
+      applyEepromBackupText(res.fileName || 'backup.grbl', res.content);
+    }
+  } catch (err) {
+    document.getElementById('cfg-grbl-msg')!.textContent = `Import failed: ${(err as Error).message}`;
+  }
+});
+
+grblRestoreInput.addEventListener('change', async () => {
+  const file = grblRestoreInput.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  grblRestoreInput.value = '';
+  applyEepromBackupText(file.name, text);
+});
+
+document.getElementById('cfg-grbl-write')!.addEventListener('click', async () => {
+  const msgEl = document.getElementById('cfg-grbl-msg')!;
+  const changed: Record<string, number> = {};
+  document.querySelectorAll<HTMLInputElement>('.grbl-val-input').forEach((inp) => {
+    const val = parseFloat(inp.value);
+    const orig = inp.dataset.orig === '' ? NaN : parseFloat(inp.dataset.orig ?? '');
+    if (Number.isFinite(val) && (!Number.isFinite(orig) || Math.abs(val - orig) > 1e-9)) {
+      changed[inp.dataset.id!] = val;
+    }
+  });
+  const count = Object.keys(changed).length;
+  if (count === 0) {
+    msgEl.textContent = 'No modified GRBL settings to write.';
+    return;
+  }
+  msgEl.textContent = `Writing ${count} setting(s) to GRBL...`;
+  try {
+    const res = await fetch('/api/machine/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, settings: changed }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    document.querySelectorAll<HTMLInputElement>('.grbl-val-input').forEach((inp) => {
+      if (changed[inp.dataset.id!] !== undefined) {
+        inp.dataset.orig = String(changed[inp.dataset.id!]);
+      }
+    });
+    msgEl.textContent = `Updated ${data.updated} GRBL setting(s) in EEPROM.`;
+  } catch (err) {
+    msgEl.textContent = `Write failed: ${(err as Error).message}`;
+  }
+});
+
+function openToolModal(t: ToolDefinition | null): void {
   editingToolId = t?.id ?? '';
+  document.getElementById('tool-modal-title')!.textContent = t ? `Edit Tool: T${t.number} ${t.name}` : 'New Tool';
+  document.getElementById('cfg-tool-msg')!.textContent = '';
   setVal('cfg-t-name', t?.name ?? '');
   setVal('cfg-t-type', t?.type ?? 'flat');
   setVal('cfg-t-num', t?.number ?? 1);
@@ -1190,7 +1733,12 @@ function populateToolForm(t: ToolDefinition | null): void {
   setVal('cfg-t-plunge', t?.plungeMmPerMin ?? 350);
   setVal('cfg-t-rpm', t?.spindleRpm ?? 18000);
   setVal('cfg-t-notes', t?.notes ?? '');
+  toolModal.classList.add('open');
   updateControlStates();
+}
+
+function closeToolModal(): void {
+  toolModal.classList.remove('open');
 }
 
 function applyCamTool(t: ToolDefinition): void {
@@ -1199,13 +1747,54 @@ function applyCamTool(t: ToolDefinition): void {
   setVal('cam-plunge', t.plungeMmPerMin);
 }
 
-function renderToolSelects(selectId?: string): void {
+function renderToolList(): void {
   const filter = cfgToolFilter.value;
   const filtered = filter === 'all' ? loadedTools : loadedTools.filter((t) => t.type === filter);
-  cfgToolSelect.innerHTML = filtered
-    .map((t) => `<option value="${t.id}">T${t.number}: ${t.name}</option>`)
+  cfgToolList.innerHTML = filtered
+    .map((t) => {
+      const sub = `${t.type.toUpperCase()} · Ø${t.diameterMm}mm · Stepdown ${t.stepdownMm}mm · ${t.feedMmPerMin} mm/min`;
+      return `<div class="cfg-item cfg-t-row" data-id="${t.id}" title="Double-click to edit">
+        <div class="cfg-item-info">
+          <div class="cfg-item-title">T${t.number}: ${t.name}</div>
+          <div class="cfg-item-sub">${sub}</div>
+        </div>
+        <button class="btn btn-icon cfg-t-edit" data-id="${t.id}" title="Edit Tool">✎</button>
+      </div>`;
+    })
     .join('');
 
+  cfgToolList.querySelectorAll<HTMLElement>('.cfg-t-row').forEach((row) => {
+    row.addEventListener('dblclick', () => {
+      const found = loadedTools.find((t) => t.id === row.dataset.id);
+      if (found) openToolModal(found);
+    });
+  });
+  cfgToolList.querySelectorAll<HTMLButtonElement>('.cfg-t-edit').forEach((btn) => {
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      const found = loadedTools.find((t) => t.id === btn.dataset.id);
+      if (found) openToolModal(found);
+    });
+  });
+}
+
+document.getElementById('cfg-tool-del')!.addEventListener('click', async () => {
+  if (!editingToolId) return;
+  const found = loadedTools.find((t) => t.id === editingToolId);
+  if (!window.confirm(`Delete tool "${found?.name || editingToolId}"?`)) return;
+  try {
+    const res = await fetch(`/api/tools/${encodeURIComponent(editingToolId)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    await refreshTools();
+    closeToolModal();
+    log(`Deleted tool "${found?.name || editingToolId}".`);
+  } catch (err) {
+    document.getElementById('cfg-tool-msg')!.textContent = `Delete failed: ${(err as Error).message}`;
+  }
+});
+
+function renderToolSelects(): void {
   const allOpts = loadedTools
     .map((t) => `<option value="${t.id}">T${t.number}: ${t.name} (${t.diameterMm}mm)</option>`)
     .join('');
@@ -1227,38 +1816,25 @@ function renderToolSelects(selectId?: string): void {
     if (ball) rasterToolSelect.value = ball.id;
   }
 
-  const targetId = selectId && filtered.some((t) => t.id === selectId)
-    ? selectId
-    : filtered[0]?.id;
-  if (targetId) {
-    cfgToolSelect.value = targetId;
-    populateToolForm(filtered.find((t) => t.id === targetId)!);
-  } else {
-    populateToolForm(null);
-  }
+  renderToolList();
 }
 
-async function refreshTools(selectId?: string): Promise<void> {
+async function refreshTools(): Promise<void> {
   const res = await fetch('/api/tools');
   const d = await res.json();
   loadedTools = d.tools || [];
-  renderToolSelects(selectId);
+  renderToolSelects();
 }
 
-cfgToolFilter.addEventListener('change', () => renderToolSelects());
-cfgToolSelect.addEventListener('change', () => {
-  const found = loadedTools.find((t) => t.id === cfgToolSelect.value);
-  if (found) populateToolForm(found);
-});
+cfgToolFilter.addEventListener('change', () => renderToolList());
 camToolSelect.addEventListener('change', () => {
   const found = loadedTools.find((t) => t.id === camToolSelect.value);
   if (found) applyCamTool(found);
 });
 
-document.getElementById('cfg-tool-new')!.addEventListener('click', () => {
-  populateToolForm(null);
-  document.getElementById('cfg-tool-msg')!.textContent = 'Enter details for new tool and click Save Tool.';
-});
+document.getElementById('cfg-tool-new')!.addEventListener('click', () => openToolModal(null));
+document.getElementById('tool-modal-close')!.addEventListener('click', closeToolModal);
+document.getElementById('cfg-tool-cancel')!.addEventListener('click', closeToolModal);
 
 document.getElementById('cfg-tool-save')!.addEventListener('click', async () => {
   const name = (document.getElementById('cfg-t-name') as HTMLInputElement).value.trim();
@@ -1286,27 +1862,14 @@ document.getElementById('cfg-tool-save')!.addEventListener('click', async () => 
   };
   try {
     await postJSON('/api/tools', payload);
-    await refreshTools(id);
-    document.getElementById('cfg-tool-msg')!.textContent = `Saved tool "${name}".`;
+    await refreshTools();
+    closeToolModal();
+    log(`Saved tool "${name}".`);
   } catch (err) {
     document.getElementById('cfg-tool-msg')!.textContent = `Save failed: ${(err as Error).message}`;
   }
 });
 
-document.getElementById('cfg-tool-del')!.addEventListener('click', async () => {
-  if (!editingToolId) return;
-  try {
-    const res = await fetch(`/api/tools/${encodeURIComponent(editingToolId)}`, { method: 'DELETE' });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
-    await refreshTools();
-    document.getElementById('cfg-tool-msg')!.textContent = 'Deleted tool.';
-  } catch (err) {
-    document.getElementById('cfg-tool-msg')!.textContent = `Delete failed: ${(err as Error).message}`;
-  }
-});
-
-refreshProfiles().catch(() => {});
 refreshTools().catch(() => {});
 
 const themeBtn = document.getElementById('btn-theme') as HTMLButtonElement;
@@ -1355,14 +1918,63 @@ document.getElementById('btn-update')!.addEventListener('click', async () => {
   }
 });
 
-fetch('/api/settings')
-  .then((r) => r.json())
-  .then((s) => {
-    if (s.theme === 'light' || s.theme === 'dark') {
-      applyTheme(s.theme);
+Promise.all([
+  refreshProfiles().catch(() => {}),
+  fetch('/api/settings').then((r) => r.json()).catch(() => ({})),
+]).then(async ([, s]) => {
+  if (s.theme === 'light' || s.theme === 'dark') {
+    applyTheme(s.theme);
+  }
+  const lc = s.lastConnection;
+  if (lc && lc.target) {
+    if (lc.profileId && loadedProfiles.some((p) => p.id === lc.profileId)) {
+      const prof = loadedProfiles.find((p) => p.id === lc.profileId)!;
+      applyProfile(prof);
     }
-  })
-  .catch(() => {});
+    updateControlStates();
+    if (lc.autoConnect) {
+      wantAutoReconnect = true;
+      try {
+        const res = await postJSON('/api/machine/connect', {
+          sessionId,
+          profileId: lc.profileId || profileSelect.value,
+          kind: lc.kind || activeProfile?.connectionKind || 'serial',
+          target: lc.target || activeProfile?.target || '',
+          baudRate: lc.baudRate || activeProfile?.baudRate || 115200,
+        });
+        setMachineStatusUI(res.state?.status || 'Idle');
+        log(`Auto-connected (${lc.kind}: ${lc.target})`);
+      } catch (err) {
+        log(`Auto-connect skipped (${lc.target}): ${(err as Error).message}`);
+      }
+    }
+  }
+});
+
+setInterval(async () => {
+  if (!wantAutoReconnect || currentMachineStatus !== 'Disconnected' || reconnectInFlight || !activeProfile?.target) {
+    return;
+  }
+  const kind = activeProfile.connectionKind || 'serial';
+  const target = activeProfile.target.trim();
+  if (!target) return;
+  reconnectInFlight = true;
+  try {
+    const res = await postJSON('/api/machine/connect', {
+      sessionId,
+      profileId: activeProfile.id,
+      kind,
+      target,
+      baudRate: activeProfile.baudRate || 115200,
+    });
+    setMachineStatusUI(res.state?.status || 'Idle');
+    log(`Reconnected to ${activeProfile.name} (${kind}: ${target})`);
+  } catch {
+    // Machine still offline; try again on next interval.
+  } finally {
+    reconnectInFlight = false;
+  }
+}, 5000);
 
 interface ImportedShape {
   id: string;
@@ -1497,44 +2109,86 @@ function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
   updateControlStates();
 }
 
-document.getElementById('design-file')!.addEventListener('change', async (ev) => {
-  const file = (ev.target as HTMLInputElement).files?.[0];
-  if (!file) {
-    currentSourcePath = '';
-    setDesignFileKind('none');
-    return;
-  }
-  currentSourcePath = (file as File & { path?: string }).path || file.name;
-  const lower = file.name.toLowerCase();
+const designFilters: NativeFileFilter[] = [
+  { displayName: 'Design Files (*.svg, *.dxf, *.png, *.jpg)', pattern: '*.svg;*.dxf;*.png;*.jpg;*.jpeg' },
+  { displayName: 'All Files (*.*)', pattern: '*.*' },
+];
+
+async function loadDesignPayload(
+  sourcePath: string,
+  fileName: string,
+  textContent?: string,
+  base64Content?: string
+): Promise<void> {
+  currentSourcePath = sourcePath;
+  document.getElementById('design-file-label')!.textContent = fileName;
+  const lower = fileName.toLowerCase();
   designViewport.clear();
   (document.getElementById('design-gcode') as HTMLTextAreaElement).value = '';
 
   if (lower.endsWith('.svg') || lower.endsWith('.dxf')) {
-    const content = await file.text();
     const format = lower.endsWith('.dxf') ? 'dxf' : 'svg';
-    await importVectorContent(format, content, file.name);
+    await importVectorContent(format, textContent || '', fileName);
     return;
   }
 
   if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
     importedShapes = [];
     designInUse = true;
+    rasterBase64 = base64Content || '';
     setDesignFileKind('raster');
     document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
-    const reader = new FileReader();
-    reader.onload = () => {
-      const res = String(reader.result || '');
-      const comma = res.indexOf(',');
-      rasterBase64 = comma >= 0 ? res.slice(comma + 1) : res;
-      log(`Loaded raster image: ${file.name}`);
-      updateControlStates();
-    };
-    reader.readAsDataURL(file);
+    log(`Loaded raster image: ${fileName}`);
+    updateControlStates();
     return;
   }
 
   setDesignFileKind('none');
-  log(`Unsupported design file type: ${file.name}`);
+  log(`Unsupported design file type: ${fileName}`);
+}
+
+const designFileInput = document.getElementById('design-file') as HTMLInputElement;
+document.getElementById('btn-design-choose-file')!.addEventListener('click', async () => {
+  try {
+    const res = await openNativeFile('design', 'Open Design File', designFilters);
+    if (!res.supported) {
+      designFileInput.click();
+      return;
+    }
+    if (!res.canceled) {
+      await loadDesignPayload(
+        res.path || res.fileName || '',
+        res.fileName || 'design',
+        res.content,
+        res.base64
+      );
+    }
+  } catch (err) {
+    log(`Open design failed: ${(err as Error).message}`);
+  }
+});
+
+designFileInput.addEventListener('change', async (ev) => {
+  const file = (ev.target as HTMLInputElement).files?.[0];
+  if (!file) {
+    currentSourcePath = '';
+    document.getElementById('design-file-label')!.textContent = 'No file selected';
+    setDesignFileKind('none');
+    return;
+  }
+  const sourcePath = (file as File & { path?: string }).path || file.name;
+  const lower = file.name.toLowerCase();
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const res = String(reader.result || '');
+      const comma = res.indexOf(',');
+      await loadDesignPayload(sourcePath, file.name, undefined, comma >= 0 ? res.slice(comma + 1) : res);
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
+  await loadDesignPayload(sourcePath, file.name, await file.text());
 });
 
 document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {

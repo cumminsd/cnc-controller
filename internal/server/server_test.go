@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/server"
 	"github.com/cumminsd/cnc-controller/internal/tool"
 )
@@ -226,5 +227,57 @@ func TestInspectGCodeSourceReload(t *testing.T) {
 	}
 	if out["sourceExists"] != true || out["format"] != "svg" || !strings.Contains(out["content"].(string), "<rect") {
 		t.Fatalf("unexpected inspect response: %+v", out)
+	}
+}
+
+func TestFileDialogsAndLastDirMemory(t *testing.T) {
+	tmp := t.TempDir()
+	jobDir := filepath.Join(tmp, "jobs")
+	if err := os.MkdirAll(jobDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	savePath := filepath.Join(jobDir, "part.nc")
+
+	settings, err := config.NewStore(filepath.Join(tmp, "settings.json"))
+	if err != nil {
+		t.Fatalf("config.NewStore: %v", err)
+	}
+	assets := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<h1>ok</h1>")}}
+
+	var seenSaveDir, seenOpenDir string
+	srv, err := server.New(server.Config{
+		Addr:     "127.0.0.1:0",
+		Version:  "0.1.1-dev",
+		Assets:   assets,
+		Settings: settings,
+		SaveFileDialog: func(opts server.SaveFileOptions) (string, error) {
+			seenSaveDir = opts.Directory
+			return savePath, nil
+		},
+		OpenFileDialog: func(opts server.OpenFileOptions) (string, error) {
+			seenOpenDir = opts.Directory
+			return savePath, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("server.New: %v", err)
+	}
+
+	saveReq := `{"category":"gcode","title":"Save G-Code","defaultFilename":"part.nc","content":"G21 G90\nG0 X10\n"}`
+	recSave := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recSave, httptest.NewRequest(http.MethodPost, "/api/files/save", bytes.NewBufferString(saveReq)))
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("POST /api/files/save status = %d, body=%s", recSave.Code, recSave.Body.String())
+	}
+	_ = seenSaveDir
+
+	openReq := `{"category":"gcode","title":"Open G-Code"}`
+	recOpen := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recOpen, httptest.NewRequest(http.MethodPost, "/api/files/open", bytes.NewBufferString(openReq)))
+	if recOpen.Code != http.StatusOK {
+		t.Fatalf("POST /api/files/open status = %d, body=%s", recOpen.Code, recOpen.Body.String())
+	}
+	if seenOpenDir != jobDir {
+		t.Fatalf("expected remembered directory %q, got %q", jobDir, seenOpenDir)
 	}
 }

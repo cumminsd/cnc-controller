@@ -142,6 +142,24 @@ func (c *Controller) readLoop(ctx context.Context) {
 		}
 		c.handleLine(line)
 	}
+
+	if ctx.Err() != nil {
+		return
+	}
+	msg := "Machine connection lost"
+	if err := scanner.Err(); err != nil {
+		msg = fmt.Sprintf("Machine connection lost: %v", err)
+	}
+	c.mu.Lock()
+	cancel := c.streamCancel
+	c.waitingM6 = false
+	c.state.Status = machine.StatusDisconnected
+	st := c.state
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	c.emit(Event{Type: EventStatus, State: st, Message: msg})
 }
 
 func (c *Controller) handleLine(line string) {
@@ -189,6 +207,7 @@ func (c *Controller) handleLine(line string) {
 			}
 			c.state.FeedRate = rep.FeedRate
 			c.state.SpindleRPM = rep.SpindleRPM
+			c.state.Pins = rep.Pins
 			st := c.state
 			c.mu.Unlock()
 			c.emit(Event{Type: EventStatus, State: st})
@@ -233,6 +252,70 @@ func (c *Controller) SoftReset(sessionID string) error {
 		cancel()
 	}
 	return c.SendRealtime(sessionID, CmdSoftReset)
+}
+
+// QuerySettings sends `$$` to GRBL, waits for the `ok` terminator, and returns all settings.
+func (c *Controller) QuerySettings(ctx context.Context) (map[int]float64, error) {
+	for {
+		select {
+		case <-c.ackCh:
+		default:
+			goto drained
+		}
+	}
+drained:
+	if _, err := c.transport.Write([]byte("$$\n")); err != nil {
+		return nil, fmt.Errorf("write $$: %w", err)
+	}
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case res := <-c.ackCh:
+		if res.err != nil {
+			return nil, res.err
+		}
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make(map[int]float64, len(c.settings))
+	for k, v := range c.settings {
+		out[k] = v
+	}
+	return out, nil
+}
+
+// WriteSetting writes a single `$id=val` setting to GRBL and waits for acknowledgment.
+func (c *Controller) WriteSetting(ctx context.Context, sessionID string, id int, val float64) error {
+	if err := c.lock.Require(sessionID); err != nil {
+		return err
+	}
+	if id < 0 {
+		return fmt.Errorf("invalid setting id %d", id)
+	}
+	for {
+		select {
+		case <-c.ackCh:
+		default:
+			goto drained
+		}
+	}
+drained:
+	cmd := fmt.Sprintf("$%d=%g\n", id, val)
+	if _, err := c.transport.Write([]byte(cmd)); err != nil {
+		return fmt.Errorf("write %s: %w", strings.TrimSpace(cmd), err)
+	}
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case res := <-c.ackCh:
+		if res.err != nil {
+			return res.err
+		}
+	}
+	c.mu.Lock()
+	c.settings[id] = val
+	c.mu.Unlock()
+	return nil
 }
 
 // ResumeToolChange unblocks a stream paused at an M6 tool change.

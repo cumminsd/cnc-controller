@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,18 +30,41 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/updater"
 )
 
+// FileFilter describes an OS file dialog filter.
+type FileFilter struct {
+	DisplayName string `json:"displayName"`
+	Pattern     string `json:"pattern"`
+}
+
+// OpenFileOptions configures a native open-file dialog.
+type OpenFileOptions struct {
+	Title     string       `json:"title"`
+	Directory string       `json:"directory"`
+	Filters   []FileFilter `json:"filters"`
+}
+
+// SaveFileOptions configures a native save-file dialog.
+type SaveFileOptions struct {
+	Title           string       `json:"title"`
+	Directory       string       `json:"directory"`
+	DefaultFilename string       `json:"defaultFilename"`
+	Filters         []FileFilter `json:"filters"`
+}
+
 // Config holds required dependencies for the embedded HTTP/WebSocket server.
 type Config struct {
-	Addr       string
-	Version    string
-	Assets     fs.FS
-	Settings   *config.Store
-	Profiles   profile.Store
-	Tools      tool.Store
-	Updater    *updater.Updater
-	ListPorts  func() ([]string, error)
-	DialSerial func(port string, baud int) (controller.Transport, error)
-	DialTCP    func(addr string, timeout time.Duration) (controller.Transport, error)
+	Addr           string
+	Version        string
+	Assets         fs.FS
+	Settings       *config.Store
+	Profiles       profile.Store
+	Tools          tool.Store
+	Updater        *updater.Updater
+	ListPorts      func() ([]string, error)
+	DialSerial     func(port string, baud int) (controller.Transport, error)
+	DialTCP        func(addr string, timeout time.Duration) (controller.Transport, error)
+	OpenFileDialog func(OpenFileOptions) (string, error)
+	SaveFileDialog func(SaveFileOptions) (string, error)
 }
 
 // Server serves the CNC controller REST/WebSocket API and static web UI.
@@ -98,12 +123,18 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/cam/raster", s.handleCAMRaster)
 	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/machine/disconnect", s.handleDisconnect)
+	s.mux.HandleFunc("POST /api/machine/test-connection", s.handleTestConnection)
 	s.mux.HandleFunc("POST /api/machine/realtime", s.handleRealtime)
 	s.mux.HandleFunc("POST /api/machine/jog", s.handleJog)
 	s.mux.HandleFunc("POST /api/machine/probe-z", s.handleProbeZ)
 	s.mux.HandleFunc("POST /api/machine/go-xy-zero", s.handleGoXYZero)
 	s.mux.HandleFunc("POST /api/machine/toolchange/resume", s.handleResumeToolChange)
 	s.mux.HandleFunc("POST /api/machine/stream", s.handleStream)
+	s.mux.HandleFunc("GET /api/machine/settings", s.handleGetMachineSettings)
+	s.mux.HandleFunc("PUT /api/machine/settings", s.handlePutMachineSettings)
+	s.mux.HandleFunc("POST /api/machine/detect-limits", s.handleDetectLimits)
+	s.mux.HandleFunc("POST /api/files/open", s.handleFileOpen)
+	s.mux.HandleFunc("POST /api/files/save", s.handleFileSave)
 	s.mux.HandleFunc("GET /ws", s.handleWS)
 	s.mux.Handle("GET /", http.FileServerFS(s.cfg.Assets))
 }
@@ -250,6 +281,7 @@ func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
 
 type connectRequest struct {
 	SessionID string `json:"sessionId"`
+	ProfileID string `json:"profileId,omitempty"`
 	Kind      string `json:"kind"` // "serial" or "tcp"
 	Target    string `json:"target"`
 	BaudRate  int    `json:"baudRate"`
@@ -309,7 +341,24 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}
-	ctrl.OnEvent(s.broadcastEvent)
+	ctrl.OnEvent(func(ev controller.Event) {
+		if ev.Type == controller.EventStatus && ev.State.Status == machine.StatusDisconnected {
+			s.mu.Lock()
+			if s.ctrl == ctrl {
+				if s.cancel != nil {
+					s.cancel()
+				}
+				if s.transport != nil {
+					_ = s.transport.Close()
+				}
+				s.ctrl = nil
+				s.transport = nil
+				s.cancel = nil
+			}
+			s.mu.Unlock()
+		}
+		s.broadcastEvent(ev)
+	})
 	ctrl.Start(ctx)
 
 	// Poll GRBL status periodically while connected so UI DRO stays live.
@@ -321,7 +370,10 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				_ = ctrl.SendRealtime("", controller.CmdStatusReport)
+				if err := ctrl.SendRealtime("", controller.CmdStatusReport); err != nil {
+					_ = tr.Close()
+					return
+				}
 			}
 		}
 	}()
@@ -330,6 +382,20 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	s.transport = tr
 	s.cancel = cancel
 	s.mu.Unlock()
+
+	if s.cfg.Settings != nil {
+		baud := req.BaudRate
+		if baud <= 0 {
+			baud = 115200
+		}
+		_ = s.cfg.Settings.UpdateLastConnection(&config.LastConnectionSettings{
+			ProfileID:   req.ProfileID,
+			Kind:        req.Kind,
+			Target:      req.Target,
+			BaudRate:    baud,
+			AutoConnect: true,
+		})
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{"connected": true, "state": ctrl.State()})
 }
@@ -346,11 +412,72 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, _ *http.Request) {
 	s.transport = nil
 	s.cancel = nil
 	s.mu.Unlock()
+	if s.cfg.Settings != nil {
+		if prev := s.cfg.Settings.Get().LastConnection; prev != nil {
+			prevCopy := *prev
+			prevCopy.AutoConnect = false
+			_ = s.cfg.Settings.UpdateLastConnection(&prevCopy)
+		}
+	}
 	s.broadcastEvent(controller.Event{
 		Type:  controller.EventStatus,
 		State: machine.State{Status: machine.StatusDisconnected},
 	})
 	writeJSON(w, http.StatusOK, map[string]any{"connected": false})
+}
+
+func (s *Server) handleTestConnection(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Kind     string `json:"kind"`
+		Target   string `json:"target"`
+		BaudRate int    `json:"baudRate"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.TrimSpace(req.Target) == "" {
+		writeErr(w, http.StatusBadRequest, "target port or host is required")
+		return
+	}
+	if s.activeController() != nil {
+		if s.cfg.Settings != nil {
+			if lc := s.cfg.Settings.Get().LastConnection; lc != nil && lc.Target == req.Target && lc.Kind == req.Kind {
+				writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Already connected to " + req.Target})
+				return
+			}
+		}
+	}
+
+	var (
+		tr  controller.Transport
+		err error
+	)
+	switch req.Kind {
+	case "tcp":
+		if s.cfg.DialTCP == nil {
+			writeErr(w, http.StatusNotImplemented, "TCP transport not configured")
+			return
+		}
+		tr, err = s.cfg.DialTCP(req.Target, 3*time.Second)
+	default:
+		if s.cfg.DialSerial == nil {
+			writeErr(w, http.StatusNotImplemented, "Serial transport not configured")
+			return
+		}
+		baud := req.BaudRate
+		if baud <= 0 {
+			baud = 115200
+		}
+		tr, err = s.cfg.DialSerial(req.Target, baud)
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	defer tr.Close()
+	_, _ = tr.Write([]byte{controller.CmdStatusReport})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "message": "Connection succeeded (" + req.Target + ")"})
 }
 
 func (s *Server) activeController() *controller.Controller {
@@ -444,6 +571,104 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
+}
+
+func (s *Server) handleGetMachineSettings(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	raw, err := ctrl.QuerySettings(ctx)
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	type settingRow struct {
+		ID    int     `json:"id"`
+		Value float64 `json:"value"`
+		Name  string  `json:"name"`
+		Unit  string  `json:"unit,omitempty"`
+	}
+	ids := make([]int, 0, len(raw))
+	for id := range raw {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	rows := make([]settingRow, 0, len(ids))
+	for _, id := range ids {
+		meta := controller.DescribeSetting(id)
+		rows = append(rows, settingRow{
+			ID:    id,
+			Value: raw[id],
+			Name:  meta.Name,
+			Unit:  meta.Unit,
+		})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"settings": rows})
+}
+
+func (s *Server) handlePutMachineSettings(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string             `json:"sessionId"`
+		Settings  map[string]float64 `json:"settings"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Settings) == 0 {
+		writeErr(w, http.StatusBadRequest, "sessionId and settings map are required")
+		return
+	}
+	ids := make([]int, 0, len(req.Settings))
+	parsed := make(map[int]float64, len(req.Settings))
+	for k, v := range req.Settings {
+		id, err := strconv.Atoi(k)
+		if err != nil || id < 0 {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid setting id %q", k))
+			return
+		}
+		ids = append(ids, id)
+		parsed[id] = v
+	}
+	sort.Ints(ids)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+	defer cancel()
+	for _, id := range ids {
+		if err := ctrl.WriteSetting(ctx, req.SessionID, id, parsed[id]); err != nil {
+			writeErr(w, http.StatusBadGateway, err.Error())
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": len(ids)})
+}
+
+func (s *Server) handleDetectLimits(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                       `json:"sessionId"`
+		Config    controller.LimitDetectConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+	defer cancel()
+	lim, err := ctrl.DetectLimits(ctx, req.SessionID, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"limits": lim})
 }
 
 func (s *Server) handleRecoverGCode(w http.ResponseWriter, r *http.Request) {
@@ -766,6 +991,118 @@ func (s *Server) handleInspectGCode(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) resolveInitialDir(category string) string {
+	if s.cfg.Settings != nil && category != "" {
+		if dir := s.cfg.Settings.Get().LastDirs[category]; dir != "" {
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				return dir
+			}
+		}
+	}
+	if home, err := os.UserHomeDir(); err == nil {
+		return home
+	}
+	return ""
+}
+
+func (s *Server) rememberDir(category, filePath string) {
+	if s.cfg.Settings == nil || category == "" || filePath == "" {
+		return
+	}
+	_ = s.cfg.Settings.UpdateLastDir(category, filepath.Dir(filePath))
+}
+
+func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.OpenFileDialog == nil {
+		writeErr(w, http.StatusNotImplemented, "native file dialog not available")
+		return
+	}
+	var req struct {
+		Category string       `json:"category"`
+		Title    string       `json:"title"`
+		Filters  []FileFilter `json:"filters"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path, err := s.cfg.OpenFileDialog(OpenFileOptions{
+		Title:     req.Title,
+		Directory: s.resolveInitialDir(req.Category),
+		Filters:   req.Filters,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if path == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
+		return
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.rememberDir(req.Category, path)
+	ext := strings.ToLower(filepath.Ext(path))
+	resp := map[string]any{
+		"canceled": false,
+		"path":     path,
+		"fileName": filepath.Base(path),
+		"ext":      ext,
+	}
+	switch ext {
+	case ".png", ".jpg", ".jpeg":
+		resp["base64"] = base64.StdEncoding.EncodeToString(data)
+	default:
+		resp["content"] = string(data)
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.SaveFileDialog == nil {
+		writeErr(w, http.StatusNotImplemented, "native file dialog not available")
+		return
+	}
+	var req struct {
+		Category        string       `json:"category"`
+		Title           string       `json:"title"`
+		DefaultFilename string       `json:"defaultFilename"`
+		Filters         []FileFilter `json:"filters"`
+		Content         string       `json:"content"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	path, err := s.cfg.SaveFileDialog(SaveFileOptions{
+		Title:           req.Title,
+		Directory:       s.resolveInitialDir(req.Category),
+		DefaultFilename: req.DefaultFilename,
+		Filters:         req.Filters,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	if path == "" {
+		writeJSON(w, http.StatusOK, map[string]any{"canceled": true})
+		return
+	}
+	if err := os.WriteFile(path, []byte(req.Content), 0o644); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	s.rememberDir(req.Category, path)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"canceled": false,
+		"path":     path,
+		"fileName": filepath.Base(path),
+	})
 }
 
 func mathMax(a, b float64) float64 {

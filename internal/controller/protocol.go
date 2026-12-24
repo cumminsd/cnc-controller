@@ -41,6 +41,7 @@ type StatusReport struct {
 	WCO        machine.Axes
 	FeedRate   float64
 	SpindleRPM float64
+	Pins       string
 }
 
 // ParseStatusReport parses a GRBL/grblHAL `<State|MPos:...|FS:...>` status report.
@@ -99,6 +100,8 @@ func ParseStatusReport(line string) (StatusReport, error) {
 			if f, err := strconv.ParseFloat(v, 64); err == nil {
 				rep.FeedRate = f
 			}
+		case "Pn":
+			rep.Pins = strings.TrimSpace(v)
 		}
 	}
 	return rep, nil
@@ -175,6 +178,61 @@ func ParseSetting(line string) (id int, val float64, ok bool) {
 		return 0, 0, false
 	}
 	return idVal, fVal, true
+}
+
+// SettingMeta describes a standard GRBL/grblHAL EEPROM setting.
+type SettingMeta struct {
+	Name string `json:"name"`
+	Unit string `json:"unit,omitempty"`
+}
+
+var grblSettingsMeta = map[int]SettingMeta{
+	0:   {Name: "Step pulse time", Unit: "µs"},
+	1:   {Name: "Step idle delay", Unit: "ms"},
+	2:   {Name: "Step pulse invert", Unit: "mask"},
+	3:   {Name: "Step direction invert", Unit: "mask"},
+	4:   {Name: "Invert step enable pin", Unit: "bool"},
+	5:   {Name: "Invert limit pins", Unit: "bool"},
+	6:   {Name: "Invert probe pin", Unit: "bool"},
+	10:  {Name: "Status report options", Unit: "mask"},
+	11:  {Name: "Junction deviation", Unit: "mm"},
+	12:  {Name: "Arc tolerance", Unit: "mm"},
+	13:  {Name: "Report in inches", Unit: "bool"},
+	20:  {Name: "Soft limits enable", Unit: "bool"},
+	21:  {Name: "Hard limits enable", Unit: "bool"},
+	22:  {Name: "Homing cycle enable", Unit: "bool"},
+	23:  {Name: "Homing direction invert", Unit: "mask"},
+	24:  {Name: "Homing locate feed rate", Unit: "mm/min"},
+	25:  {Name: "Homing search seek rate", Unit: "mm/min"},
+	26:  {Name: "Homing switch debounce delay", Unit: "ms"},
+	27:  {Name: "Homing switch pull-off distance", Unit: "mm"},
+	30:  {Name: "Maximum spindle speed", Unit: "RPM"},
+	31:  {Name: "Minimum spindle speed", Unit: "RPM"},
+	32:  {Name: "Laser-mode enable", Unit: "bool"},
+	100: {Name: "X-axis travel resolution", Unit: "step/mm"},
+	101: {Name: "Y-axis travel resolution", Unit: "step/mm"},
+	102: {Name: "Z-axis travel resolution", Unit: "step/mm"},
+	103: {Name: "A-axis travel resolution", Unit: "step/deg"},
+	110: {Name: "X-axis maximum rate", Unit: "mm/min"},
+	111: {Name: "Y-axis maximum rate", Unit: "mm/min"},
+	112: {Name: "Z-axis maximum rate", Unit: "mm/min"},
+	113: {Name: "A-axis maximum rate", Unit: "deg/min"},
+	120: {Name: "X-axis acceleration", Unit: "mm/sec²"},
+	121: {Name: "Y-axis acceleration", Unit: "mm/sec²"},
+	122: {Name: "Z-axis acceleration", Unit: "mm/sec²"},
+	123: {Name: "A-axis acceleration", Unit: "deg/sec²"},
+	130: {Name: "X-axis maximum travel", Unit: "mm"},
+	131: {Name: "Y-axis maximum travel", Unit: "mm"},
+	132: {Name: "Z-axis maximum travel", Unit: "mm"},
+	133: {Name: "A-axis maximum travel", Unit: "deg"},
+}
+
+// DescribeSetting returns a human-readable label and unit for a GRBL `$` setting ID.
+func DescribeSetting(id int) SettingMeta {
+	if m, ok := grblSettingsMeta[id]; ok {
+		return m
+	}
+	return SettingMeta{Name: fmt.Sprintf("Setting $%d", id)}
 }
 
 // ParseProbe parses `[PRB:x,y,z:1]` probe feedback.

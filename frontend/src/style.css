@@ -111,6 +111,41 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .cfg-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .cfg-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
 .cfg-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+
+.cfg-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; flex: 1; }
+.cfg-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 5px 10px; border-radius: 6px; background: var(--bg-input); border: 1px solid var(--border);
+  cursor: pointer; transition: border-color 0.12s ease;
+}
+.cfg-item:hover { border-color: var(--accent-border); }
+.cfg-item-info { display: flex; flex-direction: row; align-items: baseline; justify-content: space-between; gap: 12px; flex: 1; min-width: 0; }
+.cfg-item-title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cfg-item-sub { font-size: 11px; color: var(--text-muted); white-space: nowrap; flex-shrink: 0; }
+.cfg-item-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+.modal-backdrop {
+  position: fixed; inset: 0; background: rgba(0, 0, 0, 0.6); z-index: 1000;
+  display: none; align-items: center; justify-content: center; padding: 16px;
+}
+.modal-backdrop.open { display: flex; }
+.modal-card {
+  background: var(--bg-panel); border: 1px solid var(--border-strong); border-radius: 10px;
+  width: min(680px, 100%); max-height: 90vh; display: flex; flex-direction: column; overflow: hidden;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+}
+.modal-header {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  padding: 12px 16px; background: var(--bg-topbar); border-bottom: 1px solid var(--border);
+}
+.modal-body { padding: 14px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px; min-height: 410px; }
+.modal-footer {
+  display: flex; justify-content: flex-end; gap: 8px; padding: 10px 16px;
+  background: var(--bg-topbar); border-top: 1px solid var(--border);
+}
+.grbl-table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.grbl-table th, .grbl-table td { padding: 5px 6px; border-bottom: 1px solid var(--border); text-align: left; }
+.grbl-table input { padding: 4px 6px; font-size: 12px; width: 96px; }
 .hidden-in-mode {
   display: none !important;
 }

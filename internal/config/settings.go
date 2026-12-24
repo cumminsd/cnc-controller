@@ -25,10 +25,21 @@ type WindowGeometry struct {
 	HasPosition bool `json:"hasPosition"`
 }
 
+// LastConnectionSettings stores the last-connected machine parameters for auto-reconnect.
+type LastConnectionSettings struct {
+	ProfileID   string `json:"profileId,omitempty"`
+	Kind        string `json:"kind"`
+	Target      string `json:"target"`
+	BaudRate    int    `json:"baudRate"`
+	AutoConnect bool   `json:"autoConnect"`
+}
+
 // AppSettings holds persisted user preferences and window geometry.
 type AppSettings struct {
-	Theme  Theme          `json:"theme"`
-	Window WindowGeometry `json:"window"`
+	Theme          Theme                   `json:"theme"`
+	Window         WindowGeometry          `json:"window"`
+	LastDirs       map[string]string       `json:"lastDirs,omitempty"`
+	LastConnection *LastConnectionSettings `json:"lastConnection,omitempty"`
 }
 
 // Store persists AppSettings in an OS-standard configuration file.
@@ -109,7 +120,35 @@ func (s *Store) Update(next AppSettings) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if next.LastDirs == nil {
+		next.LastDirs = s.settings.LastDirs
+	}
+	if next.LastConnection == nil {
+		next.LastConnection = s.settings.LastConnection
+	}
 	s.settings = next
+	return s.persistLocked()
+}
+
+// UpdateLastConnection persists the last-connected machine parameters.
+func (s *Store) UpdateLastConnection(conn *LastConnectionSettings) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.settings.LastConnection = conn
+	return s.persistLocked()
+}
+
+// UpdateLastDir persists the last-used directory for a file category (e.g. "design", "gcode", "eeprom").
+func (s *Store) UpdateLastDir(category, dir string) error {
+	if category == "" || dir == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.settings.LastDirs == nil {
+		s.settings.LastDirs = make(map[string]string)
+	}
+	s.settings.LastDirs[category] = dir
 	return s.persistLocked()
 }
 

@@ -10,6 +10,7 @@ import (
 	"syscall"
 
 	"github.com/cumminsd/cnc-controller/internal/grblsim"
+	"github.com/cumminsd/cnc-controller/internal/machine"
 )
 
 func main() {
@@ -35,6 +36,7 @@ func main() {
 	sim := grblsim.New(grblsim.Config{
 		SpeedPct:      *speed,
 		ProbeSurfaceZ: *probeZ,
+		MaxTravel:     machine.Axes{X: 450, Y: 450, Z: 120},
 		Logger:        logger,
 		VerboseStatus: *verboseStatus,
 	})
