@@ -105,6 +105,8 @@ jobs:
           path: dist/*
 
   build-macos:
+    # Disabled for now: no macOS test machine and slow runner startup.
+    if: false
     needs: validate
     runs-on: macos-latest
     steps:
@@ -133,7 +135,7 @@ jobs:
           path: dist/*
 
   publish:
-    needs: [validate, build-linux, build-windows, build-macos]
+    needs: [validate, build-linux, build-windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

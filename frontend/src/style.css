@@ -64,6 +64,8 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .status-Alarm { color: #dc2626; }
 
 .safety { display: flex; gap: 8px; align-items: center; }
+.run-safety { display: flex; gap: 6px; align-items: center; }
+.run-safety .btn { flex: 1; padding: 8px 6px; font-size: 12px; min-height: 44px; }
 .btn {
   border: 1px solid var(--border-strong); background: var(--bg-btn); color: var(--text-primary);
   padding: 10px 16px; border-radius: 8px; font-weight: 700; cursor: pointer; min-height: 48px;

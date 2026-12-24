@@ -22,15 +22,11 @@ app.innerHTML = `
       <button class="tab-btn" data-mode="run">3. Run / Control</button>
     </div>
     <div class="status-pill">
-      Status: <span id="machine-status" class="status-Idle">Disconnected</span>
-      <span id="version-badge" style="color:var(--text-muted); margin-left:8px;"></span>
+      <span id="version-badge" style="color:var(--text-muted);"></span>
     </div>
     <div class="safety">
       <button id="btn-update" class="btn btn-icon" title="Check for OTA Updates">↻ Update</button>
       <button id="btn-theme" class="btn btn-icon" title="Toggle Dark/Light Theme">☀ Light</button>
-      <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
-      <button id="btn-resume" class="btn btn-resume">RESUME (~)</button>
-      <button id="btn-stop" class="btn btn-stop">STOP (0x18)</button>
     </div>
   </div>
 
@@ -38,32 +34,39 @@ app.innerHTML = `
     <!-- LEFT PANEL -->
     <div class="panel panel-left">
       <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
-        <strong>2.5D CAM (SVG / DXF)</strong>
-        <input id="cam-file" type="file" accept=".svg,.dxf" />
-        <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:12px;"></div>
-        <select id="cam-op">
-          <option value="profile-outside">Profile (Outside)</option>
-          <option value="profile-inside">Profile (Inside)</option>
-          <option value="profile-on">On Path (Engrave / V-Bit)</option>
-          <option value="pocket">Pocket</option>
-        </select>
-        <div style="display:flex; gap:6px;">
-          <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
-          <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
+        <strong>Design File</strong>
+        <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg" />
+        <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
+          Select an SVG, DXF, PNG, or JPG file to configure toolpath options.
         </div>
-        <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
 
-        <hr style="border-color:var(--border); width:100%;">
-        <strong>Raster Relief (PNG / JPG)</strong>
-        <input id="raster-file" type="file" accept=".png,.jpg,.jpeg" />
-        <div style="display:flex; gap:6px;">
-          <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
-          <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
+        <div id="cam-vector-fields" style="display:none; flex-direction:column; gap:10px;">
+          <strong>2.5D CAM (SVG / DXF)</strong>
+          <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:12px;"></div>
+          <select id="cam-op">
+            <option value="profile-outside">Profile (Outside)</option>
+            <option value="profile-inside">Profile (Inside)</option>
+            <option value="profile-on">On Path (Engrave / V-Bit)</option>
+            <option value="pocket">Pocket</option>
+          </select>
+          <div style="display:flex; gap:6px;">
+            <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
+            <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
+          </div>
+          <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
         </div>
-        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
-          <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
-        </label>
-        <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
+
+        <div id="cam-raster-fields" style="display:none; flex-direction:column; gap:10px;">
+          <strong>Raster Relief (PNG / JPG)</strong>
+          <div style="display:flex; gap:6px;">
+            <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
+            <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+            <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
+          </label>
+          <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
+        </div>
       </div>
 
       <div data-modes="run" style="display:flex; flex-direction:column; gap:10px;">
@@ -115,25 +118,30 @@ app.innerHTML = `
     <!-- RIGHT PANEL -->
     <div class="panel">
       <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
-        <strong>CAM Parameters</strong>
-        <label style="font-size:12px;">Feed Rate (mm/min)
-          <input id="cam-feed" type="number" step="50" value="800" />
-        </label>
-        <label style="font-size:12px;">Plunge Rate (mm/min)
-          <input id="cam-plunge" type="number" step="25" value="200" />
-        </label>
-        <label style="font-size:12px;">Stepdown (mm)
-          <input id="cam-stepdown" type="number" step="0.5" value="3.0" />
-        </label>
-        <label style="font-size:12px;">Holding Tabs (Count / Width mm)
-          <div style="display:flex; gap:6px;">
-            <input id="cam-tab-count" type="number" min="0" value="0" title="Tab Count" />
-            <input id="cam-tab-width" type="number" step="1" value="4" title="Tab Width (mm)" />
-          </div>
-        </label>
-        <label style="font-size:12px;">Ramp Lead-in Length (mm)
-          <input id="cam-ramp" type="number" step="1" min="0" value="0" />
-        </label>
+        <div id="cam-vector-params" style="display:none; flex-direction:column; gap:10px;">
+          <strong>CAM Parameters</strong>
+          <label style="font-size:12px;">Feed Rate (mm/min)
+            <input id="cam-feed" type="number" step="50" value="800" />
+          </label>
+          <label style="font-size:12px;">Plunge Rate (mm/min)
+            <input id="cam-plunge" type="number" step="25" value="200" />
+          </label>
+          <label style="font-size:12px;">Stepdown (mm)
+            <input id="cam-stepdown" type="number" step="0.5" value="3.0" />
+          </label>
+          <label style="font-size:12px;">Holding Tabs (Count / Width mm)
+            <div style="display:flex; gap:6px;">
+              <input id="cam-tab-count" type="number" min="0" value="0" title="Tab Count" />
+              <input id="cam-tab-width" type="number" step="1" value="4" title="Tab Width (mm)" />
+            </div>
+          </label>
+          <label style="font-size:12px;">Ramp Lead-in Length (mm)
+            <input id="cam-ramp" type="number" step="1" min="0" value="0" />
+          </label>
+        </div>
+        <div id="design-params-hint" style="font-size:12px; color:var(--text-muted);">
+          Parameters appear here once a design file is selected.
+        </div>
       </div>
 
       <div data-modes="sim" style="display:flex; flex-direction:column; gap:10px;">
@@ -149,6 +157,14 @@ app.innerHTML = `
       </div>
 
       <div data-modes="run" style="display:flex; flex-direction:column; gap:10px;">
+        <div class="status-pill" style="text-align:center;">
+          Status: <span id="machine-status" class="status-Idle">Disconnected</span>
+        </div>
+        <div class="run-safety">
+          <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
+          <button id="btn-resume" class="btn btn-resume">RESUME (~)</button>
+          <button id="btn-stop" class="btn btn-stop">STOP (0x18)</button>
+        </div>
         <strong>Jog Pad</strong>
         <div class="jog-grid">
           <button class="btn" data-jog="-1,1,0">↖</button>
@@ -504,29 +520,76 @@ document.getElementById('chk-rapids')!.addEventListener('change', (ev) => {
   viewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
 });
 
-document.getElementById('cam-file')!.addEventListener('change', async (ev) => {
+let rasterBase64 = '';
+
+function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
+  document.getElementById('design-hint')!.style.display = kind === 'none' ? 'block' : 'none';
+  document.getElementById('cam-vector-fields')!.style.display = kind === 'vector' ? 'flex' : 'none';
+  document.getElementById('cam-vector-params')!.style.display = kind === 'vector' ? 'flex' : 'none';
+  document.getElementById('cam-raster-fields')!.style.display = kind === 'raster' ? 'flex' : 'none';
+  const paramsHint = document.getElementById('design-params-hint')!;
+  if (kind === 'none') {
+    paramsHint.textContent = 'Parameters appear here once a design file is selected.';
+    paramsHint.style.display = 'block';
+  } else if (kind === 'raster') {
+    paramsHint.textContent = 'Raster relief uses a 3mm ball-nose finishing pass at 900 mm/min.';
+    paramsHint.style.display = 'block';
+  } else {
+    paramsHint.style.display = 'none';
+  }
+}
+
+document.getElementById('design-file')!.addEventListener('change', async (ev) => {
   const file = (ev.target as HTMLInputElement).files?.[0];
-  if (!file) return;
+  if (!file) {
+    setDesignFileKind('none');
+    return;
+  }
+  const lower = file.name.toLowerCase();
   viewport.clear();
   (document.getElementById('gcode-input') as HTMLTextAreaElement).value = '';
-  document.getElementById('sim-summary')!.textContent = 'Imported — click Generate Toolpath';
-  const content = await file.text();
-  const format = file.name.toLowerCase().endsWith('.dxf') ? 'dxf' : 'svg';
-  try {
-    const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
-    importedShapes = doc.shapes || [];
-    importedDocWidth = Math.max(120, Math.ceil((doc.widthMm || 100) + 20));
-    importedDocHeight = Math.max(120, Math.ceil((doc.heightMm || 100) + 20));
-    renderLayerCheckboxes(importedShapes);
-    log(`Imported ${importedShapes.length} shapes from ${file.name} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
-    if (Array.isArray(doc.warnings)) {
-      for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
-      document.getElementById('bounds-badge')!.textContent =
-        doc.warnings.length > 0 ? `⚠ ${doc.warnings[0]}` : 'Import OK';
+
+  if (lower.endsWith('.svg') || lower.endsWith('.dxf')) {
+    rasterBase64 = '';
+    setDesignFileKind('vector');
+    document.getElementById('sim-summary')!.textContent = 'Imported — click Generate Toolpath';
+    const content = await file.text();
+    const format = lower.endsWith('.dxf') ? 'dxf' : 'svg';
+    try {
+      const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
+      importedShapes = doc.shapes || [];
+      importedDocWidth = Math.max(120, Math.ceil((doc.widthMm || 100) + 20));
+      importedDocHeight = Math.max(120, Math.ceil((doc.heightMm || 100) + 20));
+      renderLayerCheckboxes(importedShapes);
+      log(`Imported ${importedShapes.length} shapes from ${file.name} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
+      if (Array.isArray(doc.warnings)) {
+        for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
+        document.getElementById('bounds-badge')!.textContent =
+          doc.warnings.length > 0 ? `⚠ ${doc.warnings[0]}` : 'Import OK';
+      }
+    } catch (err) {
+      log(`Import error: ${(err as Error).message}`);
     }
-  } catch (err) {
-    log(`Import error: ${(err as Error).message}`);
+    return;
   }
+
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    importedShapes = [];
+    setDesignFileKind('raster');
+    document.getElementById('sim-summary')!.textContent = 'Loaded image — click Generate Relief';
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = String(reader.result || '');
+      const comma = res.indexOf(',');
+      rasterBase64 = comma >= 0 ? res.slice(comma + 1) : res;
+      log(`Loaded raster image: ${file.name}`);
+    };
+    reader.readAsDataURL(file);
+    return;
+  }
+
+  setDesignFileKind('none');
+  log(`Unsupported design file type: ${file.name}`);
 });
 
 document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
@@ -596,20 +659,7 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
   }
 });
 
-let rasterBase64 = '';
 
-document.getElementById('raster-file')!.addEventListener('change', (ev) => {
-  const file = (ev.target as HTMLInputElement).files?.[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    const res = String(reader.result || '');
-    const comma = res.indexOf(',');
-    rasterBase64 = comma >= 0 ? res.slice(comma + 1) : res;
-    log(`Loaded raster image: ${file.name}`);
-  };
-  reader.readAsDataURL(file);
-});
 
 document.getElementById('btn-raster-gen')!.addEventListener('click', async () => {
   if (!rasterBase64) {
