@@ -1,0 +1,14 @@
+[Unit]
+Description=CNC Controller Headless Daemon
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/cnc-controller -headless -addr 0.0.0.0:8080
+Restart=on-failure
+RestartSec=3
+User=pi
+SupplementaryGroups=dialout
+
+[Install]
+WantedBy=multi-user.target

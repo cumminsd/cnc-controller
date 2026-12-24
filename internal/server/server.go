@@ -22,6 +22,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
+	"github.com/cumminsd/cnc-controller/internal/updater"
 )
 
 // Config holds required dependencies for the embedded HTTP/WebSocket server.
@@ -31,6 +32,7 @@ type Config struct {
 	Assets     fs.FS
 	Settings   *config.Store
 	Profiles   profile.Store
+	Updater    *updater.Updater
 	ListPorts  func() ([]string, error)
 	DialSerial func(port string, baud int) (controller.Transport, error)
 	DialTCP    func(addr string, timeout time.Duration) (controller.Transport, error)
@@ -73,6 +75,8 @@ func New(cfg Config) (*Server, error) {
 
 func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/health", s.handleHealth)
+	s.mux.HandleFunc("GET /api/updater/check", s.handleUpdaterCheck)
+	s.mux.HandleFunc("POST /api/updater/apply", s.handleUpdaterApply)
 	s.mux.HandleFunc("GET /api/settings", s.handleGetSettings)
 	s.mux.HandleFunc("PUT /api/settings", s.handleUpdateSettings)
 	s.mux.HandleFunc("GET /api/ports", s.handlePorts)
@@ -111,6 +115,40 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 		"status":  "ok",
 		"version": s.cfg.Version,
 	})
+}
+
+// IsMachineActive reports whether a CNC machine is currently connected.
+func (s *Server) IsMachineActive() bool {
+	return s.activeController() != nil
+}
+
+func (s *Server) handleUpdaterCheck(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Updater == nil {
+		writeErr(w, http.StatusNotImplemented, "updater not configured")
+		return
+	}
+	info, err := s.cfg.Updater.Check(r.Context())
+	if err != nil {
+		writeErr(w, http.StatusBadGateway, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, info)
+}
+
+func (s *Server) handleUpdaterApply(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Updater == nil {
+		writeErr(w, http.StatusNotImplemented, "updater not configured")
+		return
+	}
+	if s.IsMachineActive() {
+		writeErr(w, http.StatusConflict, "cannot update while machine is connected")
+		return
+	}
+	if err := s.cfg.Updater.Apply(r.Context()); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"updated": true, "restartRequired": true})
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, _ *http.Request) {

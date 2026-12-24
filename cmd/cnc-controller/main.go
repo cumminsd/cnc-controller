@@ -4,13 +4,17 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
+	"runtime"
+	"time"
 
 	"github.com/cumminsd/cnc-controller/frontend"
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/server"
+	"github.com/cumminsd/cnc-controller/internal/updater"
 	"github.com/cumminsd/cnc-controller/internal/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -49,12 +53,28 @@ func main() {
 		log.Fatalf("failed to initialize machine profile store: %v", err)
 	}
 
-	srv, err := server.New(server.Config{
+	var srv *server.Server
+	exePath, _ := os.Executable()
+	up, err := updater.New(updater.Config{
+		Repo:          "cumminsd/cnc-controller",
+		CurrentVer:    ver,
+		GOOS:          runtime.GOOS,
+		GOARCH:        runtime.GOARCH,
+		Executable:    exePath,
+		HTTP:          &http.Client{Timeout: 30 * time.Second},
+		MachineActive: func() bool { return srv != nil && srv.IsMachineActive() },
+	})
+	if err != nil {
+		log.Fatalf("failed to initialize OTA updater: %v", err)
+	}
+
+	srv, err = server.New(server.Config{
 		Addr:       *addr,
 		Version:    ver,
 		Assets:     assets,
 		Settings:   settingsStore,
 		Profiles:   profiles,
+		Updater:    up,
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,
 		DialTCP:    controller.OpenTCP,

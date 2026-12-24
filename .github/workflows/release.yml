@@ -1,0 +1,143 @@
+name: Release
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Validate VERSION and tag non-existence
+        id: ver
+        run: |
+          VERSION=$(tr -d '[:space:]' < VERSION)
+          if ! [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::VERSION '$VERSION' must be bare X.Y.Z semver"
+            exit 1
+          fi
+          if git rev-parse "v$VERSION" >/dev/null 2>&1; then
+            echo "::error::Tag v$VERSION already exists"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+  build-linux-windows:
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+      - uses: arduino/setup-task@v2
+        with:
+          version: '3.x'
+          repo-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install cross-compilers and GTK4/WebKitGTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev g++-aarch64-linux-gnu g++-mingw-w64-x86-64
+
+      - name: Build frontend
+        working-directory: frontend
+        run: npm ci && npm run build
+
+      - name: Build Linux amd64, Linux arm64 (headless/kiosk), and Windows amd64
+        env:
+          RELEASE: 'true'
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          mkdir -p dist
+          LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER}"
+          go build -ldflags "$LDFLAGS" -o dist/cnc-controller-linux-amd64 ./cmd/cnc-controller
+          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ \
+            go build -ldflags "$LDFLAGS" -o dist/cnc-controller-linux-arm64 ./cmd/cnc-controller
+          CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ \
+            go build -ldflags "$LDFLAGS -H windowsgui" -o dist/cnc-controller-windows-amd64.exe ./cmd/cnc-controller
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-linux-windows
+          path: dist/*
+
+  build-macos:
+    needs: validate
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend and macOS arm64 binary
+        env:
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          (cd frontend && npm ci && npm run build)
+          mkdir -p dist
+          LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER}"
+          GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/cnc-controller-darwin-arm64 ./cmd/cnc-controller
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-macos
+          path: dist/*
+
+  publish:
+    needs: [validate, build-linux-windows, build-macos]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA-256 checksums and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          cd artifacts
+          sha256sum * > checksums.txt
+          gh release create "v${VER}" * --title "v${VER}" --generate-notes
+
+      - name: Bump patch version in VERSION and push to main
+        env:
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          IFS='.' read -r MAJ MIN PAT <<< "$VER"
+          NEXT_VER="${MAJ}.${MIN}.$((PAT + 1))"
+          echo "$NEXT_VER" > VERSION
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add VERSION
+          git commit -m "[skip ci] chore(release): bump VERSION to ${NEXT_VER}"
+          git push origin main

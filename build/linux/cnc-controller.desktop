@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=CNC Controller
+Comment=All-in-one CNC CAM, 3D Simulator, and GRBL/grblHAL Controller
+Exec=/usr/local/bin/cnc-controller
+Icon=cnc-controller
+Terminal=false
+Categories=Engineering;Graphics;Utility;
+StartupWMClass=cnc-controller

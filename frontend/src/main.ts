@@ -26,6 +26,7 @@ app.innerHTML = `
       <span id="version-badge" style="color:#94a3b8; margin-left:8px;"></span>
     </div>
     <div class="safety">
+      <button id="btn-update" class="btn btn-icon" title="Check for OTA Updates">↻ Update</button>
       <button id="btn-theme" class="btn btn-icon" title="Toggle Dark/Light Theme">☀ Light</button>
       <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
       <button id="btn-resume" class="btn btn-resume">RESUME (~)</button>
@@ -318,6 +319,25 @@ themeBtn.addEventListener('click', () => {
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ theme: next }),
   }).catch(() => {});
+});
+
+document.getElementById('btn-update')!.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/updater/check');
+    const info = await res.json();
+    if (!res.ok) throw new Error(info.error || res.statusText);
+    if (!info.updateAvailable) {
+      log(`Up to date (current: ${info.currentVersion}, latest: ${info.latestVersion})`);
+      return;
+    }
+    log(`Update available: v${info.latestVersion} (${info.assetName}). Applying...`);
+    const applyRes = await postJSON('/api/updater/apply', {});
+    if (applyRes.updated) {
+      log(`Updated to v${info.latestVersion}! Restart the application to use the new version.`);
+    }
+  } catch (err) {
+    log(`Update check: ${(err as Error).message}`);
+  }
 });
 
 fetch('/api/settings')
