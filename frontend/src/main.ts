@@ -17,13 +17,13 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="topbar">
     <div class="tabs">
-      <button class="tab-btn" data-mode="design">1. Design / CAM</button>
+      <button class="tab-btn active" data-mode="design">1. Design / CAM</button>
       <button class="tab-btn" data-mode="sim">2. Simulate</button>
-      <button class="tab-btn active" data-mode="run">3. Run / Control</button>
+      <button class="tab-btn" data-mode="run">3. Run / Control</button>
     </div>
     <div class="status-pill">
       Status: <span id="machine-status" class="status-Idle">Disconnected</span>
-      <span id="version-badge" style="color:#94a3b8; margin-left:8px;"></span>
+      <span id="version-badge" style="color:var(--text-muted); margin-left:8px;"></span>
     </div>
     <div class="safety">
       <button id="btn-update" class="btn btn-icon" title="Check for OTA Updates">↻ Update</button>
@@ -34,55 +34,63 @@ app.innerHTML = `
     </div>
   </div>
 
-  <div class="workspace">
-    <div class="panel">
-      <strong>Work Coordinates (G54)</strong>
-      <div class="dro-row"><span class="dro-axis">X</span><span id="dro-x" class="dro-val">0.000</span></div>
-      <div class="dro-row"><span class="dro-axis">Y</span><span id="dro-y" class="dro-val">0.000</span></div>
-      <div class="dro-row"><span class="dro-axis">Z</span><span id="dro-z" class="dro-val">0.000</span></div>
-      <div class="dro-row"><span class="dro-axis">A</span><span id="dro-a" class="dro-val">0.000</span></div>
+  <div class="workspace" id="workspace" data-mode="design">
+    <!-- LEFT PANEL -->
+    <div class="panel panel-left">
+      <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
+        <strong>2.5D CAM (SVG / DXF)</strong>
+        <input id="cam-file" type="file" accept=".svg,.dxf" />
+        <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:12px;"></div>
+        <select id="cam-op">
+          <option value="profile-outside">Profile (Outside)</option>
+          <option value="profile-inside">Profile (Inside)</option>
+          <option value="profile-on">On Path (Engrave / V-Bit)</option>
+          <option value="pocket">Pocket</option>
+        </select>
+        <div style="display:flex; gap:6px;">
+          <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
+          <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
+        </div>
+        <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
 
-      <hr style="border-color:#2a3441; width:100%;">
-      <strong>Machine Profile</strong>
-      <select id="profile-select"></select>
-      <strong>Connection</strong>
-      <select id="conn-kind">
-        <option value="serial">USB Serial</option>
-        <option value="tcp">Network (TCP / grblHAL)</option>
-      </select>
-      <input id="conn-target" placeholder="/dev/ttyUSB0 or 127.0.0.1:2323" value="/dev/ttyUSB0" />
-      <div style="display:flex; gap:8px;">
-        <button id="btn-connect" class="btn btn-primary" style="flex:1;">Connect</button>
-        <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
+        <hr style="border-color:var(--border); width:100%;">
+        <strong>Raster Relief (PNG / JPG)</strong>
+        <input id="raster-file" type="file" accept=".png,.jpg,.jpeg" />
+        <div style="display:flex; gap:6px;">
+          <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
+          <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
+        </div>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+          <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
+        </label>
+        <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
       </div>
-      <hr style="border-color:var(--border); width:100%;">
-      <strong>2.5D CAM (SVG / DXF)</strong>
-      <input id="cam-file" type="file" accept=".svg,.dxf" />
-      <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:110px; overflow-y:auto; font-size:12px;"></div>
-      <select id="cam-op">
-        <option value="profile-outside">Profile (Outside)</option>
-        <option value="profile-inside">Profile (Inside)</option>
-        <option value="profile-on">On Path (Engrave / V-Bit)</option>
-        <option value="pocket">Pocket</option>
-      </select>
-      <div style="display:flex; gap:6px;">
-        <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
-        <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
+
+      <div data-modes="run" style="display:flex; flex-direction:column; gap:10px;">
+        <strong>Work Coordinates (G54)</strong>
+        <div class="dro-row"><span class="dro-axis">X</span><span id="dro-x" class="dro-val">0.000</span></div>
+        <div class="dro-row"><span class="dro-axis">Y</span><span id="dro-y" class="dro-val">0.000</span></div>
+        <div class="dro-row"><span class="dro-axis">Z</span><span id="dro-z" class="dro-val">0.000</span></div>
+        <div class="dro-row"><span class="dro-axis">A</span><span id="dro-a" class="dro-val">0.000</span></div>
+        <button id="btn-go-xy-zero" class="btn btn-primary">Go to XY Zero (Safe Z)</button>
+
+        <hr style="border-color:var(--border); width:100%;">
+        <strong>Machine Profile</strong>
+        <select id="profile-select"></select>
+        <strong>Connection</strong>
+        <select id="conn-kind">
+          <option value="serial">USB Serial</option>
+          <option value="tcp">Network (TCP / grblHAL)</option>
+        </select>
+        <input id="conn-target" placeholder="/dev/ttyUSB0 or 127.0.0.1:2323" value="/dev/ttyUSB0" />
+        <div style="display:flex; gap:8px;">
+          <button id="btn-connect" class="btn btn-primary" style="flex:1;">Connect</button>
+          <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
+        </div>
       </div>
-      <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
-      <hr style="border-color:var(--border); width:100%;">
-      <strong>Raster Relief (PNG / JPG)</strong>
-      <input id="raster-file" type="file" accept=".png,.jpg,.jpeg" />
-      <div style="display:flex; gap:6px;">
-        <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
-        <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
-      </div>
-      <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
-        <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
-      </label>
-      <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
     </div>
 
+    <!-- CENTER VIEWPORT (SHARED ACROSS ALL MODES) -->
     <div class="panel">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <strong>3D Toolpath &amp; Material Removal</strong>
@@ -100,37 +108,98 @@ app.innerHTML = `
       <textarea id="gcode-input" rows="4" spellcheck="false">${sampleGcode}</textarea>
       <div style="display:flex; gap:8px;">
         <button id="btn-simulate" class="btn btn-primary" style="flex:1;">Parse &amp; Simulate</button>
-        <button id="btn-stream" class="btn btn-resume" style="flex:1;">Run Job</button>
+        <button id="btn-stream" class="btn btn-resume" style="flex:1;" data-modes="run">Run Job</button>
       </div>
     </div>
 
+    <!-- RIGHT PANEL -->
     <div class="panel">
-      <strong>Jog Pad</strong>
-      <div class="jog-grid">
-        <button class="btn" data-jog="-1,1,0">↖</button>
-        <button class="btn" data-jog="0,1,0">Y+</button>
-        <button class="btn" data-jog="0,0,1">Z+</button>
-        <button class="btn" data-jog="-1,0,0">X-</button>
-        <button class="btn" id="btn-poll">?</button>
-        <button class="btn" data-jog="1,0,0">X+</button>
-        <button class="btn" data-jog="-1,-1,0">↙</button>
-        <button class="btn" data-jog="0,-1,0">Y-</button>
-        <button class="btn" data-jog="0,0,-1">Z-</button>
+      <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
+        <strong>CAM Parameters</strong>
+        <label style="font-size:12px;">Feed Rate (mm/min)
+          <input id="cam-feed" type="number" step="50" value="800" />
+        </label>
+        <label style="font-size:12px;">Plunge Rate (mm/min)
+          <input id="cam-plunge" type="number" step="25" value="200" />
+        </label>
+        <label style="font-size:12px;">Stepdown (mm)
+          <input id="cam-stepdown" type="number" step="0.5" value="3.0" />
+        </label>
+        <label style="font-size:12px;">Holding Tabs (Count / Width mm)
+          <div style="display:flex; gap:6px;">
+            <input id="cam-tab-count" type="number" min="0" value="0" title="Tab Count" />
+            <input id="cam-tab-width" type="number" step="1" value="4" title="Tab Width (mm)" />
+          </div>
+        </label>
+        <label style="font-size:12px;">Ramp Lead-in Length (mm)
+          <input id="cam-ramp" type="number" step="1" min="0" value="0" />
+        </label>
       </div>
-      <div class="step-row">
-        <button class="btn step-btn" data-step="0.1">0.1 mm</button>
-        <button class="btn step-btn active" data-step="1">1 mm</button>
-        <button class="btn step-btn" data-step="10">10 mm</button>
+
+      <div data-modes="sim" style="display:flex; flex-direction:column; gap:10px;">
+        <strong>Pre-Flight &amp; Recovery</strong>
+        <div id="sim-preflight" style="font-size:13px; color:var(--text-secondary);">Run Parse &amp; Simulate to inspect bounds and gouge checks.</div>
+        <hr style="border-color:var(--border); width:100%;">
+        <strong>Start from Line</strong>
+        <div style="display:flex; gap:6px;">
+          <input id="recover-line" type="number" min="1" value="1" title="Target Line #" />
+          <input id="recover-safez" type="number" step="1" value="15" title="Safe Z (mm)" />
+        </div>
+        <button id="btn-recover" class="btn btn-primary">Build Recovery Header</button>
       </div>
+
+      <div data-modes="run" style="display:flex; flex-direction:column; gap:10px;">
+        <strong>Jog Pad</strong>
+        <div class="jog-grid">
+          <button class="btn" data-jog="-1,1,0">↖</button>
+          <button class="btn" data-jog="0,1,0">Y+</button>
+          <button class="btn" data-jog="0,0,1">Z+</button>
+          <button class="btn" data-jog="-1,0,0">X-</button>
+          <button class="btn" id="btn-poll">?</button>
+          <button class="btn" data-jog="1,0,0">X+</button>
+          <button class="btn" data-jog="-1,-1,0">↙</button>
+          <button class="btn" data-jog="0,-1,0">Y-</button>
+          <button class="btn" data-jog="0,0,-1">Z-</button>
+        </div>
+        <div class="step-row">
+          <button class="btn step-btn" data-step="0.1">0.1 mm</button>
+          <button class="btn step-btn active" data-step="1">1 mm</button>
+          <button class="btn step-btn" data-step="10">10 mm</button>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-probe-z" class="btn" style="flex:1;">Probe Z</button>
+          <button id="btn-resume-m6" class="btn" style="flex:1;">Resume M6</button>
+        </div>
+      </div>
+
       <strong>Console</strong>
-      <div id="console-log" class="console-log"></div>
+      <div id="console-log" class="console-log" style="flex:1; min-height:140px;"></div>
     </div>
   </div>
 `;
 
 const viewport = new Viewport3D(document.getElementById('viewport')!);
 const consoleEl = document.getElementById('console-log')!;
+const workspaceEl = document.getElementById('workspace')!;
 let jogStep = 1;
+
+function setMode(mode: 'design' | 'sim' | 'run'): void {
+  workspaceEl.setAttribute('data-mode', mode);
+  document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
+    btn.classList.toggle('active', btn.dataset.mode === mode);
+  });
+  document.querySelectorAll<HTMLElement>('[data-modes]').forEach((el) => {
+    const allowed = (el.dataset.modes || '').split(/\s+/);
+    el.classList.toggle('hidden-in-mode', !allowed.includes(mode));
+  });
+}
+
+document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const m = (btn.dataset.mode as 'design' | 'sim' | 'run') || 'design';
+    setMode(m);
+  });
+});
 
 function log(msg: string): void {
   consoleEl.textContent += `${msg}\n`;
@@ -153,22 +222,19 @@ async function parseAndSimulate(): Promise<void> {
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
-      stock: {
-        widthX: importedDocWidth,
-        depthY: importedDocHeight,
-        heightZ: 12,
-        resolutionMm: Math.max(0.5, Math.min(1.0, Math.max(importedDocWidth, importedDocHeight) / 300)),
-      },
+      stock: { widthX: 120, depthY: 120, heightZ: 12, resolutionMm: 1.0 },
       toolRadiusMm: 3.0,
     });
     const sim: SimResult = data.simulation;
     viewport.renderSimulation(sim);
     const gouges = sim.gougeWarnings?.length ?? 0;
-    document.getElementById('sim-summary')!.textContent =
-      `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${gouges}`;
+    const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${gouges}`;
+    document.getElementById('sim-summary')!.textContent = summary;
     document.getElementById('bounds-badge')!.textContent = data.boundsOk
       ? 'Bounds OK'
       : `Bounds Warning: ${data.boundsError}`;
+    document.getElementById('sim-preflight')!.textContent =
+      `${summary} | ${data.boundsOk ? 'Soft-limit bounds OK' : data.boundsError}`;
   } catch (err) {
     log(`Simulate error: ${(err as Error).message}`);
   }
@@ -203,6 +269,41 @@ document.getElementById('btn-connect')!.addEventListener('click', async () => {
 document.getElementById('btn-disconnect')!.addEventListener('click', async () => {
   await postJSON('/api/machine/disconnect', {});
   log('Disconnected');
+});
+
+document.getElementById('btn-go-xy-zero')!.addEventListener('click', () =>
+  postJSON('/api/machine/go-xy-zero', { sessionId, safeZ: 15 }).catch((e) => log(e.message))
+);
+
+document.getElementById('btn-probe-z')!.addEventListener('click', async () => {
+  try {
+    const res = await postJSON('/api/machine/probe-z', {
+      sessionId,
+      config: { maxTravelMm: 30, feedMmPerMin: 100, plateThickness: 12.7, retractMm: 5 },
+    });
+    log(`Probed Z at ${res.probed.z.toFixed(3)}mm`);
+  } catch (err) {
+    log(`Probe error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-resume-m6')!.addEventListener('click', () =>
+  postJSON('/api/machine/toolchange/resume', { sessionId }).catch((e) => log(e.message))
+);
+
+document.getElementById('btn-recover')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
+  const targetLine = parseInt((document.getElementById('recover-line') as HTMLInputElement).value, 10) || 1;
+  const safeZ = parseFloat((document.getElementById('recover-safez') as HTMLInputElement).value) || 15;
+  try {
+    const plan = await postJSON('/api/gcode/recover', { gcode, targetLine, safeZ });
+    const recovered = [...plan.preamble, ...plan.remainingLines].join('\n');
+    (document.getElementById('gcode-input') as HTMLTextAreaElement).value = recovered;
+    log(`Built recovery header from line ${targetLine} (${plan.preamble.length} preamble lines)`);
+    parseAndSimulate();
+  } catch (err) {
+    log(`Recovery error: ${(err as Error).message}`);
+  }
 });
 
 document.getElementById('btn-stream')!.addEventListener('click', async () => {
@@ -365,7 +466,6 @@ function isHiddenByDefaultLayer(layer: string, color: string): boolean {
   if (l === '#ffffff' || l === '#ffffffff' || c === '#ffffff' || c === '#ffffffff') {
     return true;
   }
-  // Auto-uncheck very low-opacity (#rrggbbaa with alpha < 0x40) trace halo layers.
   if (/^#[0-9a-f]{8}$/.test(l)) {
     const alpha = parseInt(l.slice(7, 9), 16);
     if (alpha < 0x40) return true;
@@ -447,6 +547,13 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
   const opVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
   const depth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
   const diam = parseFloat((document.getElementById('cam-diam') as HTMLInputElement).value) || 6;
+  const feed = parseFloat((document.getElementById('cam-feed') as HTMLInputElement).value) || 800;
+  const plunge = parseFloat((document.getElementById('cam-plunge') as HTMLInputElement).value) || 200;
+  const stepdown = parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(depth, 3);
+  const tabCount = parseInt((document.getElementById('cam-tab-count') as HTMLInputElement).value, 10) || 0;
+  const tabWidth = parseFloat((document.getElementById('cam-tab-width') as HTMLInputElement).value) || 4;
+  const rampLengthMm = parseFloat((document.getElementById('cam-ramp') as HTMLInputElement).value) || 0;
+
   const shapeIds = selectedShapes.map((s) => s.id);
   const kind = opVal === 'pocket' ? 'pocket' : 'profile';
   const profileSide =
@@ -462,10 +569,12 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
           profileSide,
           shapeIds,
           targetDepthMm: depth,
+          rampLengthMm,
+          tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
           tool: {
             number: 1, name: `${diam}mm Flat`, type: 'flat',
-            diameterMm: diam, stepdownMm: Math.min(depth, 3), stepoverPct: 50,
-            feedMmPerMin: 800, plungeMmPerMin: 200, spindleRpm: 14000,
+            diameterMm: diam, stepdownMm: stepdown, stepoverPct: 50,
+            feedMmPerMin: feed, plungeMmPerMin: plunge, spindleRpm: 14000,
           },
         }],
       },
@@ -535,5 +644,6 @@ document.getElementById('btn-raster-gen')!.addEventListener('click', async () =>
   }
 });
 
+setMode('design');
 connectWS();
 parseAndSimulate();

@@ -34,9 +34,16 @@ jobs:
           fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-  build-linux-windows:
+  build-linux:
     needs: validate
-    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -47,36 +54,54 @@ jobs:
           node-version: '24'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
-      - uses: arduino/setup-task@v2
-        with:
-          version: '3.x'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Install cross-compilers and GTK4/WebKitGTK
+      - name: Install Linux GTK4/WebKitGTK 6.0 dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev g++-aarch64-linux-gnu g++-mingw-w64-x86-64
+          sudo apt-get install -y libgtk-4-dev libwebkitgtk-6.0-dev
 
-      - name: Build frontend
-        working-directory: frontend
-        run: npm ci && npm run build
-
-      - name: Build Linux amd64, Linux arm64 (headless/kiosk), and Windows amd64
+      - name: Build frontend and Linux binary
         env:
-          RELEASE: 'true'
           VER: ${{ needs.validate.outputs.version }}
+          ARCH: ${{ matrix.arch }}
         run: |
+          (cd frontend && npm ci && npm run build)
           mkdir -p dist
           LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER}"
-          go build -ldflags "$LDFLAGS" -o dist/cnc-controller-linux-amd64 ./cmd/cnc-controller
-          CGO_ENABLED=1 GOOS=linux GOARCH=arm64 CC=aarch64-linux-gnu-gcc CXX=aarch64-linux-gnu-g++ \
-            go build -ldflags "$LDFLAGS" -o dist/cnc-controller-linux-arm64 ./cmd/cnc-controller
-          CGO_ENABLED=1 GOOS=windows GOARCH=amd64 CC=x86_64-w64-mingw32-gcc CXX=x86_64-w64-mingw32-g++ \
-            go build -ldflags "$LDFLAGS -H windowsgui" -o dist/cnc-controller-windows-amd64.exe ./cmd/cnc-controller
+          go build -ldflags "$LDFLAGS" -o "dist/cnc-controller-linux-${ARCH}" ./cmd/cnc-controller
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-linux-windows
+          name: release-linux-${{ matrix.arch }}
+          path: dist/*
+
+  build-windows:
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build frontend and Windows amd64 binary
+        shell: bash
+        env:
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          (cd frontend && npm ci && npm run build)
+          mkdir -p dist
+          LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER} -H windowsgui"
+          CGO_ENABLED=1 go build -ldflags "$LDFLAGS" -o dist/cnc-controller-windows-amd64.exe ./cmd/cnc-controller
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-amd64
           path: dist/*
 
   build-macos:
@@ -104,11 +129,11 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: release-macos
+          name: release-macos-arm64
           path: dist/*
 
   publish:
-    needs: [validate, build-linux-windows, build-macos]
+    needs: [validate, build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
