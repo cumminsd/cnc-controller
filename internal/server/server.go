@@ -122,6 +122,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]string{
 		"status":  "ok",
 		"version": s.cfg.Version,
+		"wsAddr":  s.cfg.Addr,
 	})
 }
 
@@ -345,6 +346,10 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, _ *http.Request) {
 	s.transport = nil
 	s.cancel = nil
 	s.mu.Unlock()
+	s.broadcastEvent(controller.Event{
+		Type:  controller.EventStatus,
+		State: machine.State{Status: machine.StatusDisconnected},
+	})
 	writeJSON(w, http.StatusOK, map[string]any{"connected": false})
 }
 
@@ -371,7 +376,12 @@ func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {
 	var b byte
 	switch req.Cmd {
 	case "reset":
-		b = controller.CmdSoftReset
+		if err := ctrl.SoftReset(req.SessionID); err != nil {
+			writeErr(w, http.StatusForbidden, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
 	case "?", "!", "~":
 		b = req.Cmd[0]
 	default:

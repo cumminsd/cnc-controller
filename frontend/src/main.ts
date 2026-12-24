@@ -168,10 +168,12 @@ app.innerHTML = `
         <div class="viewport-overlay" id="design-bounds-badge">Import a design file</div>
       </div>
       <textarea id="design-gcode" rows="4" spellcheck="false" placeholder="Generated G-code will appear here..."></textarea>
-      <div style="display:flex; gap:8px; align-items:center;">
-        <button id="btn-save-gcode" class="btn btn-primary" style="flex:1;">Save G-Code (.nc)</button>
-        <button id="btn-design-to-sim" class="btn">Send to Simulate →</button>
-        <button id="btn-design-to-run" class="btn btn-resume">Send to Run →</button>
+      <div class="action-bar">
+        <button id="btn-save-gcode" class="btn btn-primary">Save G-Code (.nc)</button>
+        <div class="action-bar-group">
+          <button id="btn-design-to-sim" class="btn">Send to Simulate →</button>
+          <button id="btn-design-to-run" class="btn btn-resume">Send to Run →</button>
+        </div>
       </div>
     </div>
 
@@ -204,7 +206,7 @@ app.innerHTML = `
       </div>
       <textarea id="sim-gcode" rows="4" spellcheck="false">${sampleGcode}</textarea>
       <input id="sim-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
-      <div style="display:flex; gap:8px; align-items:center;">
+      <div class="action-bar">
         <button id="btn-load-gcode-sim" class="btn">Load G-Code</button>
         <div class="tape-bar">
           <button id="btn-sim-rew" class="btn btn-tape" title="Reverse / Forward">
@@ -241,9 +243,9 @@ app.innerHTML = `
       </div>
       <textarea id="run-gcode" rows="4" spellcheck="false" placeholder="Load a G-code file or send a job from Design / Simulate..."></textarea>
       <input id="run-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
-      <div style="display:flex; gap:8px; align-items:center;">
+      <div class="action-bar">
         <button id="btn-load-gcode-run" class="btn">Load G-Code</button>
-        <button id="btn-stream" class="btn btn-resume" style="flex:1;">Run Job</button>
+        <button id="btn-stream" class="btn btn-resume">Run Job</button>
       </div>
     </div>
 
@@ -294,7 +296,7 @@ app.innerHTML = `
 
       <div data-modes="run" style="display:flex; flex-direction:column; gap:10px;">
         <div class="status-pill" style="text-align:center;">
-          Status: <span id="machine-status" class="status-Idle">Disconnected</span>
+          Status: <span id="machine-status" class="status-Disconnected">Disconnected</span>
         </div>
         <div class="run-safety">
           <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
@@ -402,6 +404,72 @@ let designInUse = false;
 let simInUse = false;
 let runInUse = false;
 let currentMachineStatus = 'Disconnected';
+let waitingToolChange = false;
+let runTotalLines = 0;
+let runStreamedLines = 0;
+
+function setDisabled(id: string, disabled: boolean): void {
+  const el = document.getElementById(id) as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | null;
+  if (el) el.disabled = disabled;
+}
+
+function updateControlStates(): void {
+  const designGcode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value.trim();
+  const simGcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value.trim();
+  const runGcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+
+  // Design / CAM
+  const checkedLayers = document.querySelectorAll('.cam-layer-chk:checked').length;
+  setDisabled('btn-cam-gen', importedShapes.length === 0 || checkedLayers === 0);
+  setDisabled('btn-raster-gen', rasterBase64.length === 0);
+  setDisabled('btn-save-gcode', !designGcode);
+  setDisabled('btn-design-to-sim', !designGcode);
+  setDisabled('btn-design-to-run', !designGcode || currentMachineStatus === 'Run' || currentMachineStatus === 'Hold');
+
+  // Simulate
+  const simPlaying = simViewport.isPlaybackActive();
+  const simPaused = !simPlaying && simViewport.hasTimeline() && simViewport.getElapsedSec() > 0 && simViewport.getElapsedSec() < simViewport.getTotalDurationSec();
+  setDisabled('btn-simulate', !simGcode);
+  setDisabled('btn-sim-pause', !simPlaying && !simPaused);
+  setDisabled('btn-sim-rew', !simGcode);
+  setDisabled('btn-sim-ff', !simGcode);
+  setDisabled('sim-speed', !simGcode);
+  setDisabled('btn-recover', !simGcode);
+  setDisabled('btn-sim-to-run', !simGcode || currentMachineStatus === 'Run' || currentMachineStatus === 'Hold');
+
+  // Run / Control
+  const connected = currentMachineStatus !== 'Disconnected';
+  const running = currentMachineStatus === 'Run';
+  const held = currentMachineStatus === 'Hold';
+  const connTarget = (document.getElementById('conn-target') as HTMLInputElement).value.trim();
+  setDisabled('btn-connect', connected || !connTarget);
+  setDisabled('btn-disconnect', !connected);
+  setDisabled('profile-select', connected);
+  setDisabled('conn-kind', connected);
+  setDisabled('conn-target', connected);
+
+  setDisabled('btn-stream', currentMachineStatus !== 'Idle' || !runGcode);
+  setDisabled('btn-load-gcode-run', running || held);
+  setDisabled('btn-hold', !running);
+  setDisabled('btn-resume', !held);
+  setDisabled('btn-stop', !connected);
+  setDisabled('btn-poll', !connected);
+  setDisabled('btn-go-xy-zero', !connected || running || held);
+  setDisabled('btn-probe-z', !connected || running || held);
+  setDisabled('btn-resume-m6', !connected || !waitingToolChange);
+  const resumeM6Btn = document.getElementById('btn-resume-m6');
+  if (resumeM6Btn) resumeM6Btn.classList.toggle('btn-resume', connected && waitingToolChange);
+  document.querySelectorAll<HTMLButtonElement>('.jog-grid [data-jog]').forEach((btn) => {
+    btn.disabled = !connected || running || held;
+  });
+
+  // Topbar OTA guard
+  setDisabled('btn-update', connected);
+
+  // Configure
+  setDisabled('cfg-machine-del', !editingMachineId || loadedProfiles.length <= 1);
+  setDisabled('cfg-tool-del', !editingToolId);
+}
 
 function setMode(mode: 'design' | 'sim' | 'run' | 'config'): void {
   workspaceEl.setAttribute('data-mode', mode);
@@ -412,6 +480,7 @@ function setMode(mode: 'design' | 'sim' | 'run' | 'config'): void {
     const allowed = (el.dataset.modes || '').split(/\s+/);
     el.classList.toggle('hidden-in-mode', !allowed.includes(mode));
   });
+  updateControlStates();
 }
 
 document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
@@ -440,14 +509,24 @@ async function postJSON(url: string, body: unknown): Promise<any> {
 let lastGouges = 0;
 let simDirty = true;
 
+document.getElementById('design-gcode')!.addEventListener('input', () => {
+  designInUse = true;
+  updateControlStates();
+});
+
 document.getElementById('sim-gcode')!.addEventListener('input', () => {
   simDirty = true;
   simInUse = true;
+  updateControlStates();
 });
 
 document.getElementById('run-gcode')!.addEventListener('input', () => {
   runInUse = true;
+  updateControlStates();
 });
+
+document.getElementById('conn-target')!.addEventListener('input', updateControlStates);
+document.getElementById('cam-layers')!.addEventListener('change', updateControlStates);
 
 function getSimSpeedPct(): number {
   return parseFloat((document.getElementById('sim-speed') as HTMLSelectElement).value) || 100;
@@ -487,6 +566,7 @@ simViewport.onPlaybackProgress = (elapsedSec, totalSec, playing, direction, fast
     }
     if (rewBtn) rewBtn.classList.toggle('active', direction === -1);
     if (ffBtn) ffBtn.classList.toggle('active', fastForward);
+    updateControlStates();
   }
 
   const tags: string[] = [];
@@ -567,18 +647,33 @@ document.getElementById('btn-hold')!.addEventListener('click', () =>
 document.getElementById('btn-resume')!.addEventListener('click', () =>
   postJSON('/api/machine/realtime', { sessionId, cmd: '~' }).catch((e) => log(e.message))
 );
-document.getElementById('btn-stop')!.addEventListener('click', () =>
-  postJSON('/api/machine/realtime', { sessionId, cmd: 'reset' }).catch((e) => log(e.message))
-);
+document.getElementById('btn-stop')!.addEventListener('click', async () => {
+  try {
+    await postJSON('/api/machine/realtime', { sessionId, cmd: 'reset' });
+    waitingToolChange = false;
+    updateControlStates();
+  } catch (e) {
+    log((e as Error).message);
+  }
+});
 document.getElementById('btn-poll')!.addEventListener('click', () =>
   postJSON('/api/machine/realtime', { sessionId, cmd: '?' }).catch((e) => log(e.message))
 );
+
+function setMachineStatusUI(status: string): void {
+  currentMachineStatus = status;
+  const stEl = document.getElementById('machine-status')!;
+  stEl.textContent = status;
+  stEl.className = `status-${status}`;
+  updateControlStates();
+}
 
 document.getElementById('btn-connect')!.addEventListener('click', async () => {
   const kind = (document.getElementById('conn-kind') as HTMLSelectElement).value;
   const target = (document.getElementById('conn-target') as HTMLInputElement).value;
   try {
-    await postJSON('/api/machine/connect', { sessionId, kind, target, baudRate: 115200 });
+    const res = await postJSON('/api/machine/connect', { sessionId, kind, target, baudRate: 115200 });
+    setMachineStatusUI(res.state?.status || 'Idle');
     log(`Connected (${kind}: ${target})`);
   } catch (err) {
     log(`Connect failed: ${(err as Error).message}`);
@@ -587,6 +682,7 @@ document.getElementById('btn-connect')!.addEventListener('click', async () => {
 
 document.getElementById('btn-disconnect')!.addEventListener('click', async () => {
   await postJSON('/api/machine/disconnect', {});
+  setMachineStatusUI('Disconnected');
   log('Disconnected');
 });
 
@@ -606,9 +702,16 @@ document.getElementById('btn-probe-z')!.addEventListener('click', async () => {
   }
 });
 
-document.getElementById('btn-resume-m6')!.addEventListener('click', () =>
-  postJSON('/api/machine/toolchange/resume', { sessionId }).catch((e) => log(e.message))
-);
+document.getElementById('btn-resume-m6')!.addEventListener('click', async () => {
+  try {
+    await postJSON('/api/machine/toolchange/resume', { sessionId });
+    waitingToolChange = false;
+    updateControlStates();
+    log('Resumed after M6 tool change');
+  } catch (e) {
+    log((e as Error).message);
+  }
+});
 
 document.getElementById('btn-recover')!.addEventListener('click', async () => {
   const gcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
@@ -628,6 +731,10 @@ document.getElementById('btn-recover')!.addEventListener('click', async () => {
 
 async function loadRunGCode(gcode: string): Promise<void> {
   (document.getElementById('run-gcode') as HTMLTextAreaElement).value = gcode;
+  runTotalLines = gcode.split('\n').length;
+  runStreamedLines = 0;
+  document.getElementById('run-progress-text')!.textContent = 'Idle (0%)';
+  (document.getElementById('run-progress-bar') as HTMLProgressElement).value = 0;
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
@@ -817,30 +924,58 @@ document.querySelectorAll<HTMLButtonElement>('[data-jog]').forEach((btn) => {
   });
 });
 
+let wsEndpoint = '';
+
 function connectWS(): void {
-  const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const ws = new WebSocket(`${proto}//${location.host}/ws`);
+  let url = wsEndpoint;
+  if (!url) {
+    if (location.protocol === 'http:' || location.protocol === 'https:') {
+      const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+      url = `${proto}//${location.host}/ws`;
+    } else {
+      url = 'ws://127.0.0.1:8080/ws';
+    }
+  }
+  const ws = new WebSocket(url);
   ws.onmessage = (ev) => {
     const data = JSON.parse(ev.data);
-    if (data.state?.wpos) {
-      document.getElementById('dro-x')!.textContent = data.state.wpos.x.toFixed(3);
-      document.getElementById('dro-y')!.textContent = data.state.wpos.y.toFixed(3);
-      document.getElementById('dro-z')!.textContent = data.state.wpos.z.toFixed(3);
-      document.getElementById('dro-a')!.textContent = data.state.wpos.a.toFixed(3);
-      runViewport.setSpindlePosition(data.state.wpos.x, data.state.wpos.y, data.state.wpos.z);
+    if (data.type === 'status' && data.state?.wpos) {
+      const { x, y, z, a } = data.state.wpos;
+      document.getElementById('dro-x')!.textContent = x.toFixed(3);
+      document.getElementById('dro-y')!.textContent = y.toFixed(3);
+      document.getElementById('dro-z')!.textContent = z.toFixed(3);
+      document.getElementById('dro-a')!.textContent = a.toFixed(3);
+      runViewport.setSpindlePosition(x, y, z);
+      if (data.state.status === 'Run' && runTotalLines > 0) {
+        const actualLine = runViewport.advanceProgressToPosition(x, y, z);
+        if (actualLine > 0) {
+          const pct = Math.min(100, Math.round((actualLine / runTotalLines) * 100));
+          document.getElementById('run-progress-text')!.textContent =
+            `Line ${actualLine} / ${runTotalLines} (${pct}%)`;
+          (document.getElementById('run-progress-bar') as HTMLProgressElement).value = pct;
+        }
+      }
     }
-    if (data.state?.status) {
-      currentMachineStatus = data.state.status;
-      const stEl = document.getElementById('machine-status')!;
-      stEl.textContent = data.state.status;
-      stEl.className = `status-${data.state.status}`;
+    if ((data.type === 'status' || data.type === 'tool_change') && data.state?.status) {
+      const prevStatus = currentMachineStatus;
+      if (data.state.status === 'Disconnected') waitingToolChange = false;
+      setMachineStatusUI(data.state.status);
+      if (prevStatus === 'Run' && data.state.status === 'Idle' && runTotalLines > 0 && runStreamedLines >= runTotalLines) {
+        runViewport.setStreamProgress(runTotalLines);
+        document.getElementById('run-progress-text')!.textContent =
+          `Line ${runTotalLines} / ${runTotalLines} (100%)`;
+        (document.getElementById('run-progress-bar') as HTMLProgressElement).value = 100;
+      }
+    }
+    if (data.type === 'tool_change') {
+      waitingToolChange = true;
+      updateControlStates();
+      log(`⚠ Tool Change (M6): Install T${data.toolNumber}, re-zero if needed, and click "Resume M6" to continue.`);
     }
     if (data.type === 'progress' && data.totalLines > 0) {
-      const pct = Math.min(100, Math.round((data.currentLine / data.totalLines) * 100));
-      document.getElementById('run-progress-text')!.textContent =
-        `Line ${data.currentLine} / ${data.totalLines} (${pct}%)`;
-      (document.getElementById('run-progress-bar') as HTMLProgressElement).value = pct;
-      runViewport.setStreamProgress(data.currentLine);
+      runTotalLines = data.totalLines;
+      runStreamedLines = data.currentLine;
+      runViewport.setStreamLimit(data.currentLine);
     }
     if (data.message) log(`[${data.type}] ${data.message}`);
   };
@@ -851,8 +986,12 @@ fetch('/api/health')
   .then((r) => r.json())
   .then((d) => {
     document.getElementById('version-badge')!.textContent = `v${d.version}`;
+    if (location.protocol !== 'http:' && location.protocol !== 'https:' && d.wsAddr) {
+      wsEndpoint = `ws://${d.wsAddr}/ws`;
+    }
   })
-  .catch(() => {});
+  .catch(() => {})
+  .finally(() => connectWS());
 
 interface Axes {
   x: number;
@@ -946,6 +1085,7 @@ function populateMachineForm(p: MachineProfile | null): void {
   setVal('cfg-m-maxx', p?.limits?.max?.x ?? 300);
   setVal('cfg-m-maxy', p?.limits?.max?.y ?? 300);
   setVal('cfg-m-maxz', p?.limits?.max?.z ?? 0);
+  updateControlStates();
 }
 
 function renderProfileSelects(selectId?: string): void {
@@ -1050,6 +1190,7 @@ function populateToolForm(t: ToolDefinition | null): void {
   setVal('cfg-t-plunge', t?.plungeMmPerMin ?? 350);
   setVal('cfg-t-rpm', t?.spindleRpm ?? 18000);
   setVal('cfg-t-notes', t?.notes ?? '');
+  updateControlStates();
 }
 
 function applyCamTool(t: ToolDefinition): void {
@@ -1311,6 +1452,7 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
   } catch (err) {
     log(`Import error: ${(err as Error).message}`);
   }
+  updateControlStates();
 }
 
 document.getElementById('btn-reload-source')!.addEventListener('click', async () => {
@@ -1352,6 +1494,7 @@ function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
   } else {
     paramsHint.style.display = 'none';
   }
+  updateControlStates();
 }
 
 document.getElementById('design-file')!.addEventListener('change', async (ev) => {
@@ -1384,6 +1527,7 @@ document.getElementById('design-file')!.addEventListener('change', async (ev) =>
       const comma = res.indexOf(',');
       rasterBase64 = comma >= 0 ? res.slice(comma + 1) : res;
       log(`Loaded raster image: ${file.name}`);
+      updateControlStates();
     };
     reader.readAsDataURL(file);
     return;
@@ -1468,6 +1612,7 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
     document.getElementById('design-bounds-badge')!.textContent = 'Toolpath Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
+    updateControlStates();
   } catch (err) {
     log(`CAM error: ${(err as Error).message}`);
   }
@@ -1515,11 +1660,12 @@ document.getElementById('btn-raster-gen')!.addEventListener('click', async () =>
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
     document.getElementById('design-bounds-badge')!.textContent = 'Relief Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of relief G-code`);
+    updateControlStates();
   } catch (err) {
     log(`Raster CAM error: ${(err as Error).message}`);
   }
 });
 
 setMode('design');
-connectWS();
 parseAndSimulate();
+updateControlStates();

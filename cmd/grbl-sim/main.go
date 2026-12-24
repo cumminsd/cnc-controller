@@ -15,6 +15,7 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:2323", "TCP listen address for virtual GRBL/grblHAL")
 	probeZ := flag.Float64("probe-z", -15.0, "virtual touch plate Z height in machine coordinates (mm)")
+	speed := flag.Float64("speed", 100.0, "simulation speed percentage (100 = real-time machine feed/rapid)")
 	verboseStatus := flag.Bool("verbose-status", false, "also log periodic '?' status polls to console")
 	flag.Parse()
 
@@ -28,10 +29,11 @@ func main() {
 	defer stop()
 
 	logger := log.New(os.Stdout, "[grbl-sim] ", log.LstdFlags)
-	logger.Printf("Listening on tcp://%s (virtual probe surface Z=%.2fmm)", *addr, *probeZ)
+	logger.Printf("Listening on tcp://%s (speed=%.0f%%, virtual probe surface Z=%.2fmm)", *addr, *speed, *probeZ)
 	logger.Printf("Connect in the UI using: Virtual GRBL Simulator (TCP) -> %s", *addr)
 
 	sim := grblsim.New(grblsim.Config{
+		SpeedPct:      *speed,
 		ProbeSurfaceZ: *probeZ,
 		Logger:        logger,
 		VerboseStatus: *verboseStatus,

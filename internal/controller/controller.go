@@ -49,8 +49,9 @@ type Controller struct {
 	started    bool
 	ackCh      chan ackResult
 	probeCh    chan probeResult
-	resumeM6Ch chan struct{}
-	waitingM6  bool
+	resumeM6Ch   chan struct{}
+	waitingM6    bool
+	streamCancel context.CancelFunc
 }
 
 type ackResult struct {
@@ -219,8 +220,18 @@ func (c *Controller) SendRealtime(sessionID string, cmd byte) error {
 	return err
 }
 
-// SoftReset immediately sends GRBL soft-reset (0x18).
+// SoftReset immediately cancels any active stream and sends GRBL soft-reset (0x18).
 func (c *Controller) SoftReset(sessionID string) error {
+	if err := c.lock.Require(sessionID); err != nil {
+		return err
+	}
+	c.mu.Lock()
+	cancel := c.streamCancel
+	c.waitingM6 = false
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
 	return c.SendRealtime(sessionID, CmdSoftReset)
 }
 
@@ -248,14 +259,25 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 		return err
 	}
 
+	streamCtx, cancel := context.WithCancel(ctx)
+	c.mu.Lock()
+	c.streamCancel = cancel
+	c.mu.Unlock()
+	defer func() {
+		cancel()
+		c.mu.Lock()
+		c.streamCancel = nil
+		c.mu.Unlock()
+	}()
+
 	var inFlight []int
 	buffered := 0
 	totalLines := len(lines)
 
 	drainOne := func() error {
 		select {
-		case <-ctx.Done():
-			return ctx.Err()
+		case <-streamCtx.Done():
+			return streamCtx.Err()
 		case res := <-c.ackCh:
 			if len(inFlight) > 0 {
 				buffered -= inFlight[0]
@@ -293,8 +315,8 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 
 			c.emit(Event{Type: EventToolChange, State: st, ToolNumber: toolNum})
 			select {
-			case <-ctx.Done():
-				return ctx.Err()
+			case <-streamCtx.Done():
+				return streamCtx.Err()
 			case <-c.resumeM6Ch:
 				c.mu.Lock()
 				c.waitingM6 = false

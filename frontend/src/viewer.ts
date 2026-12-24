@@ -57,6 +57,8 @@ export class Viewport3D {
   private doneMat = new THREE.LineBasicMaterial({ color: 0x64748b });
   private lastSim: SimResult | null = null;
   private currentDoneLine = 0;
+  private maxStreamedLine = 0;
+  private actualPolyCursor = 0;
 
   private timeline: TimelineSeg[] = [];
   private timelineTotalSec = 0;
@@ -317,6 +319,8 @@ export class Viewport3D {
     this.timelineTotalSec = 0;
     this.lastSim = null;
     this.currentDoneLine = 0;
+    this.maxStreamedLine = 0;
+    this.actualPolyCursor = 0;
     this.disposeGroup(this.stockGroup, true);
     this.disposeGroup(this.rapidGroup, false);
     this.disposeGroup(this.pathGroup, false);
@@ -328,6 +332,39 @@ export class Viewport3D {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
     target.add(new THREE.LineSegments(geo, mat));
+  }
+
+  setStreamLimit(maxLine: number): void {
+    this.maxStreamedLine = Math.max(this.maxStreamedLine, maxLine);
+  }
+
+  advanceProgressToPosition(x: number, y: number, z: number): number {
+    if (!this.lastSim || this.maxStreamedLine <= 0) return this.currentDoneLine;
+    const polys = this.lastSim.toolpaths;
+    const lookAhead = Math.min(polys.length, this.actualPolyCursor + 40);
+    let bestIdx = this.actualPolyCursor;
+    let bestDist = Infinity;
+
+    for (let i = this.actualPolyCursor; i < lookAhead; i++) {
+      const poly = polys[i];
+      if (poly.lineNumber > this.maxStreamedLine) break;
+      const pts = poly.points;
+      if (pts.length === 0) continue;
+      const last = pts[pts.length - 1];
+      const d = Math.hypot(last.x - x, last.y - y, last.z - z);
+      if (d < bestDist) {
+        bestDist = d;
+        bestIdx = i;
+      }
+    }
+
+    if (bestDist <= 3.0 && bestIdx >= this.actualPolyCursor) {
+      this.actualPolyCursor = bestIdx;
+      const line = polys[bestIdx].lineNumber;
+      this.setStreamProgress(line);
+      return line;
+    }
+    return this.currentDoneLine;
   }
 
   setStreamProgress(currentLine: number): void {

@@ -21,12 +21,14 @@ import (
 
 // Config configures the virtual GRBL/grblHAL machine simulator.
 type Config struct {
-	TickInterval  time.Duration
-	RapidMMPerMin float64
-	ProbeSurfaceZ float64
-	MaxTravel     machine.Axes
-	Logger        *log.Logger
-	VerboseStatus bool
+	TickInterval    time.Duration
+	RapidMMPerMin   float64
+	SpeedPct        float64
+	PlannerCapacity int
+	ProbeSurfaceZ   float64
+	MaxTravel       machine.Axes
+	Logger          *log.Logger
+	VerboseStatus   bool
 }
 
 type moveCmd struct {
@@ -50,9 +52,10 @@ type Simulator struct {
 	spindleRPM float64
 	absolute   bool
 	unitScale  float64
-	settings   map[int]float64
-	queue      []moveCmd
-	hold       bool
+	settings    map[int]float64
+	queue       []moveCmd
+	hold        bool
+	plannerCond *sync.Cond
 }
 
 // New creates a Simulator with sensible hobby-CNC defaults.
@@ -63,10 +66,16 @@ func New(cfg Config) *Simulator {
 	if cfg.RapidMMPerMin <= 0 {
 		cfg.RapidMMPerMin = 3000
 	}
+	if cfg.SpeedPct <= 0 {
+		cfg.SpeedPct = 100
+	}
+	if cfg.PlannerCapacity <= 0 {
+		cfg.PlannerCapacity = 15
+	}
 	if cfg.MaxTravel == (machine.Axes{}) {
 		cfg.MaxTravel = machine.Axes{X: 300, Y: 300, Z: 100}
 	}
-	return &Simulator{
+	s := &Simulator{
 		cfg:       cfg,
 		status:    machine.StatusIdle,
 		plane:     gcode.PlaneXY,
@@ -84,6 +93,8 @@ func New(cfg Config) *Simulator {
 			132: cfg.MaxTravel.Z,
 		},
 	}
+	s.plannerCond = sync.NewCond(&s.mu)
+	return s
 }
 
 func (s *Simulator) logf(format string, args ...any) {
@@ -152,11 +163,12 @@ func (s *Simulator) stepMotion(dt time.Duration) {
 		s.status = machine.StatusRun
 	}
 
-	stepMax := (cur.feedMMMin / 60.0) * dt.Seconds()
+	stepMax := (cur.feedMMMin / 60.0) * dt.Seconds() * (s.cfg.SpeedPct / 100.0)
 	dist := s.mpos.Distance3D(cur.target)
 	if dist <= stepMax || stepMax <= 0 {
 		s.mpos = cur.target
 		s.queue = s.queue[1:]
+		s.plannerCond.Broadcast()
 		if len(s.queue) == 0 {
 			s.status = machine.StatusIdle
 		}
@@ -170,6 +182,21 @@ func (s *Simulator) stepMotion(dt time.Duration) {
 	s.mpos.A += (cur.target.A - s.mpos.A) * t
 }
 
+func (s *Simulator) waitPlannerSlot(ctx context.Context) {
+	stop := context.AfterFunc(ctx, func() {
+		s.mu.Lock()
+		s.plannerCond.Broadcast()
+		s.mu.Unlock()
+	})
+	defer stop()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for len(s.queue) >= s.cfg.PlannerCapacity && ctx.Err() == nil {
+		s.plannerCond.Wait()
+	}
+}
+
 func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 	remote := conn.RemoteAddr().String()
 	s.logf("client connected: %s", remote)
@@ -180,6 +207,9 @@ func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 
 	_, _ = io.WriteString(conn, "GrblHAL 1.1f ['$' or '$HELP' for help]\n")
 
+	connCtx, connCancel := context.WithCancel(ctx)
+	defer connCancel()
+
 	var lineBuf bytes.Buffer
 	buf := make([]byte, 256)
 	var writeMu sync.Mutex
@@ -189,9 +219,36 @@ func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 		_, _ = io.WriteString(conn, msg)
 	}
 
+	lineCh := make(chan string, 32)
+	go func() {
+		for {
+			select {
+			case <-connCtx.Done():
+				return
+			case line, ok := <-lineCh:
+				if !ok {
+					return
+				}
+				s.waitPlannerSlot(connCtx)
+				if connCtx.Err() != nil {
+					return
+				}
+				resp := s.processLine(line)
+				firstLine := strings.SplitN(strings.TrimSpace(resp), "\n", 2)[0]
+				if strings.HasPrefix(firstLine, "error:") {
+					code, _ := strconv.Atoi(strings.TrimPrefix(firstLine, "error:"))
+					s.logf("RX %q -> %s (%s)", line, firstLine, controller.DescribeError(code))
+				} else {
+					s.logf("RX %q -> %s", line, firstLine)
+				}
+				send(resp)
+			}
+		}
+	}()
+
 	for {
 		select {
-		case <-ctx.Done():
+		case <-connCtx.Done():
 			return
 		default:
 		}
@@ -221,8 +278,17 @@ func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 					s.hold = false
 					s.spindleRPM = 0
 					s.status = machine.StatusIdle
+					s.plannerCond.Broadcast()
 					s.mu.Unlock()
 					lineBuf.Reset()
+					for {
+						select {
+						case <-lineCh:
+						default:
+							goto drained
+						}
+					}
+				drained:
 					s.logf("RX 0x18 (Soft Reset)")
 					send("\nGrblHAL 1.1f ['$' or '$HELP' for help]\n")
 				case '\r':
@@ -231,15 +297,11 @@ func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 					line := strings.TrimSpace(lineBuf.String())
 					lineBuf.Reset()
 					if line != "" {
-						resp := s.processLine(line)
-						firstLine := strings.SplitN(strings.TrimSpace(resp), "\n", 2)[0]
-						if strings.HasPrefix(firstLine, "error:") {
-							code, _ := strconv.Atoi(strings.TrimPrefix(firstLine, "error:"))
-							s.logf("RX %q -> %s (%s)", line, firstLine, controller.DescribeError(code))
-						} else {
-							s.logf("RX %q -> %s", line, firstLine)
+						select {
+						case lineCh <- line:
+						case <-connCtx.Done():
+							return
 						}
-						send(resp)
 					}
 				default:
 					lineBuf.WriteByte(b)

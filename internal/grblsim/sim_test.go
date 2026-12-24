@@ -190,3 +190,50 @@ func TestVirtualGrblLogsAndValidatesGCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestVirtualGrblPlannerBackpressureAndSpeedPct(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer ln.Close()
+
+	// 100mm at F600 = 10s at 100%; at SpeedPct=10000 (100x) it takes ~100ms.
+	sim := grblsim.New(grblsim.Config{
+		TickInterval:    10 * time.Millisecond,
+		SpeedPct:        10000,
+		PlannerCapacity: 2,
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _ = sim.Serve(ctx, ln) }()
+
+	conn, err := net.DialTimeout("tcp", ln.Addr().String(), 2*time.Second)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+
+	ctrl := controller.New(conn)
+	if err := ctrl.AcquireLock("s1"); err != nil {
+		t.Fatalf("AcquireLock: %v", err)
+	}
+	ctrl.Start(ctx)
+
+	start := time.Now()
+	err = ctrl.StreamLines(ctx, "s1", []string{
+		"G21 G90",
+		"G1 X50 F600",
+		"G1 X100 F600",
+		"G1 X150 F600",
+	})
+	if err != nil {
+		t.Fatalf("StreamLines: %v", err)
+	}
+	elapsed := time.Since(start)
+	// Because PlannerCapacity=2 and 3 moves of 50mm @ F600 @ 100x take ~50ms each,
+	// StreamLines must wait for at least 1 move (~40ms+) before acking the 3rd.
+	if elapsed < 30*time.Millisecond {
+		t.Fatalf("StreamLines finished too fast (%v); planner backpressure did not pace stream", elapsed)
+	}
+}

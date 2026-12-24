@@ -102,6 +102,14 @@ func main() {
 		return
 	}
 
+	// Also run the HTTP + WebSocket server in desktop mode so Wails WebView
+	// and auxiliary browser panels can connect to /ws reliably.
+	go func() {
+		if err := srv.ListenAndServe(); err != nil {
+			log.Printf("http/ws server exited: %v", err)
+		}
+	}()
+
 	app := application.New(application.Options{
 		Name:        "CNC Controller",
 		Description: fmt.Sprintf("All-in-one CNC CAM, 3D Simulator, and GRBL/grblHAL Controller (%s)", ver),
