@@ -152,17 +152,40 @@ app.innerHTML = `
       </div>
     </div>
 
-    <!-- CENTER VIEWPORT (SHARED ACROSS DESIGN/SIM/RUN) -->
-    <div class="panel" data-modes="design sim run">
+    <!-- DESIGN CENTER PANEL -->
+    <div class="panel" data-modes="design">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-        <strong>3D Toolpath &amp; Material Removal</strong>
+        <strong>Toolpath Preview</strong>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
-          <input id="chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
+          <input id="design-chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
         </label>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
-          <input id="chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
+          <input id="design-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
         </label>
-        <label data-modes="sim" style="display:inline-flex; align-items:center; gap:6px; font-size:13px; width:auto;">
+        <span id="design-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
+      </div>
+      <div id="design-viewport" class="viewport-wrap">
+        <div class="viewport-overlay" id="design-bounds-badge">Import a design file</div>
+      </div>
+      <textarea id="design-gcode" rows="4" spellcheck="false" placeholder="Generated G-code will appear here..."></textarea>
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="btn-save-gcode" class="btn btn-primary" style="flex:1;">Save G-Code (.nc)</button>
+        <button id="btn-design-to-sim" class="btn">Send to Simulate →</button>
+        <button id="btn-design-to-run" class="btn btn-resume">Send to Run →</button>
+      </div>
+    </div>
+
+    <!-- SIMULATE CENTER PANEL -->
+    <div class="panel" data-modes="sim">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong>Simulation &amp; Material Removal</strong>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
+          <input id="sim-chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
+          <input id="sim-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; width:auto;">
           Speed
           <select id="sim-speed" style="width:auto; padding:4px 26px 4px 8px; font-size:12px;">
             <option value="25">25%</option>
@@ -176,15 +199,14 @@ app.innerHTML = `
         </label>
         <span id="sim-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
       </div>
-      <div id="viewport" class="viewport-wrap">
-        <div class="viewport-overlay" id="bounds-badge">No G-code loaded</div>
+      <div id="sim-viewport" class="viewport-wrap">
+        <div class="viewport-overlay" id="sim-bounds-badge">No G-code loaded</div>
       </div>
-      <textarea id="gcode-input" rows="4" spellcheck="false">${sampleGcode}</textarea>
-      <input id="gcode-file-input" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
+      <textarea id="sim-gcode" rows="4" spellcheck="false">${sampleGcode}</textarea>
+      <input id="sim-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
       <div style="display:flex; gap:8px; align-items:center;">
-        <button id="btn-save-gcode" class="btn btn-primary" style="flex:1;" data-modes="design">Save G-Code (.nc)</button>
-        <button id="btn-load-gcode-sim" class="btn" data-modes="sim">Load G-Code</button>
-        <div class="tape-bar" data-modes="sim">
+        <button id="btn-load-gcode-sim" class="btn">Load G-Code</button>
+        <div class="tape-bar">
           <button id="btn-sim-rew" class="btn btn-tape" title="Reverse / Forward">
             <svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
           </button>
@@ -198,8 +220,30 @@ app.innerHTML = `
             <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
           </button>
         </div>
-        <button id="btn-load-gcode-run" class="btn" data-modes="run">Load G-Code</button>
-        <button id="btn-stream" class="btn btn-resume" style="flex:1;" data-modes="run">Run Job</button>
+        <button id="btn-sim-to-run" class="btn btn-resume">Send to Run →</button>
+      </div>
+    </div>
+
+    <!-- RUN CENTER PANEL -->
+    <div class="panel" data-modes="run">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong>Live Machine Toolpath</strong>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
+          <input id="run-chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
+        </label>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
+          <input id="run-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
+        </label>
+        <span id="run-summary" style="font-size:13px; color:var(--text-muted);">No job loaded</span>
+      </div>
+      <div id="run-viewport" class="viewport-wrap">
+        <div class="viewport-overlay" id="run-bounds-badge">No G-code loaded</div>
+      </div>
+      <textarea id="run-gcode" rows="4" spellcheck="false" placeholder="Load a G-code file or send a job from Design / Simulate..."></textarea>
+      <input id="run-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="btn-load-gcode-run" class="btn">Load G-Code</button>
+        <button id="btn-stream" class="btn btn-resume" style="flex:1;">Run Job</button>
       </div>
     </div>
 
@@ -348,10 +392,16 @@ app.innerHTML = `
   </div>
 `;
 
-const viewport = new Viewport3D(document.getElementById('viewport')!);
+const designViewport = new Viewport3D(document.getElementById('design-viewport')!);
+const simViewport = new Viewport3D(document.getElementById('sim-viewport')!);
+const runViewport = new Viewport3D(document.getElementById('run-viewport')!);
 const consoleEl = document.getElementById('console-log')!;
 const workspaceEl = document.getElementById('workspace')!;
 let jogStep = 1;
+let designInUse = false;
+let simInUse = false;
+let runInUse = false;
+let currentMachineStatus = 'Disconnected';
 
 function setMode(mode: 'design' | 'sim' | 'run' | 'config'): void {
   workspaceEl.setAttribute('data-mode', mode);
@@ -390,8 +440,13 @@ async function postJSON(url: string, body: unknown): Promise<any> {
 let lastGouges = 0;
 let simDirty = true;
 
-document.getElementById('gcode-input')!.addEventListener('input', () => {
+document.getElementById('sim-gcode')!.addEventListener('input', () => {
   simDirty = true;
+  simInUse = true;
+});
+
+document.getElementById('run-gcode')!.addEventListener('input', () => {
+  runInUse = true;
 });
 
 function getSimSpeedPct(): number {
@@ -405,7 +460,7 @@ const svgResume = '<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12
 
 let lastTapeUiKey = '';
 
-viewport.onPlaybackProgress = (elapsedSec, totalSec, playing, direction, fastForward) => {
+simViewport.onPlaybackProgress = (elapsedSec, totalSec, playing, direction, fastForward) => {
   const el = document.getElementById('sim-summary')!;
   const paused = !playing && elapsedSec > 0 && elapsedSec < totalSec;
   const active = playing || paused;
@@ -447,29 +502,29 @@ viewport.onPlaybackProgress = (elapsedSec, totalSec, playing, direction, fastFor
 };
 
 document.getElementById('sim-speed')!.addEventListener('change', () => {
-  viewport.setPlaybackSpeed(getSimSpeedPct());
+  simViewport.setPlaybackSpeed(getSimSpeedPct());
 });
 
 document.getElementById('btn-sim-pause')!.addEventListener('click', () => {
-  if (viewport.isPlaybackActive()) {
-    viewport.pausePlayback();
-  } else if (!simDirty && viewport.hasTimeline() && viewport.getElapsedSec() > 0 && viewport.getElapsedSec() < viewport.getTotalDurationSec()) {
-    viewport.resumePlayback(getSimSpeedPct());
+  if (simViewport.isPlaybackActive()) {
+    simViewport.pausePlayback();
+  } else if (!simDirty && simViewport.hasTimeline() && simViewport.getElapsedSec() > 0 && simViewport.getElapsedSec() < simViewport.getTotalDurationSec()) {
+    simViewport.resumePlayback(getSimSpeedPct());
   } else {
     parseAndSimulate(true);
   }
 });
 
 document.getElementById('btn-sim-rew')!.addEventListener('click', () => {
-  viewport.toggleReverse(getSimSpeedPct());
+  simViewport.toggleReverse(getSimSpeedPct());
 });
 
 document.getElementById('btn-sim-ff')!.addEventListener('click', () => {
-  viewport.toggleFastForward();
+  simViewport.toggleFastForward();
 });
 
 async function parseAndSimulate(play = false): Promise<void> {
-  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
+  const gcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
@@ -477,18 +532,18 @@ async function parseAndSimulate(play = false): Promise<void> {
       toolRadiusMm: 3.0,
     });
     const sim: SimResult = data.simulation;
-    viewport.renderSimulation(sim);
+    simViewport.renderSimulation(sim);
     simDirty = false;
     lastGouges = sim.gougeWarnings?.length ?? 0;
     const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${lastGouges}`;
     document.getElementById('sim-summary')!.textContent = summary;
-    document.getElementById('bounds-badge')!.textContent = data.boundsOk
+    document.getElementById('sim-bounds-badge')!.textContent = data.boundsOk
       ? 'Bounds OK'
       : `Bounds Warning: ${data.boundsError}`;
     document.getElementById('sim-preflight')!.textContent =
       `${summary} | ${data.boundsOk ? 'Soft-limit bounds OK' : data.boundsError}`;
     if (play) {
-      viewport.startPlayback(getSimSpeedPct());
+      simViewport.startPlayback(getSimSpeedPct());
     }
   } catch (err) {
     log(`Simulate error: ${(err as Error).message}`);
@@ -497,10 +552,10 @@ async function parseAndSimulate(play = false): Promise<void> {
 
 document.getElementById('btn-simulate')!.addEventListener('click', () => {
   const active =
-    viewport.isPlaybackActive() ||
-    (viewport.hasTimeline() && viewport.getElapsedSec() > 0 && viewport.getElapsedSec() < viewport.getTotalDurationSec());
+    simViewport.isPlaybackActive() ||
+    (simViewport.hasTimeline() && simViewport.getElapsedSec() > 0 && simViewport.getElapsedSec() < simViewport.getTotalDurationSec());
   if (active) {
-    viewport.stopPlayback();
+    simViewport.stopPlayback();
     return;
   }
   parseAndSimulate(true);
@@ -556,33 +611,97 @@ document.getElementById('btn-resume-m6')!.addEventListener('click', () =>
 );
 
 document.getElementById('btn-recover')!.addEventListener('click', async () => {
-  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
+  const gcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
   const targetLine = parseInt((document.getElementById('recover-line') as HTMLInputElement).value, 10) || 1;
   const safeZ = parseFloat((document.getElementById('recover-safez') as HTMLInputElement).value) || 15;
   try {
     const plan = await postJSON('/api/gcode/recover', { gcode, targetLine, safeZ });
     const recovered = [...plan.preamble, ...plan.remainingLines].join('\n');
-    (document.getElementById('gcode-input') as HTMLTextAreaElement).value = recovered;
+    (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = recovered;
+    simInUse = true;
     log(`Built recovery header from line ${targetLine} (${plan.preamble.length} preamble lines)`);
-    parseAndSimulate();
+    parseAndSimulate(false);
   } catch (err) {
     log(`Recovery error: ${(err as Error).message}`);
   }
 });
 
-document.getElementById('btn-stream')!.addEventListener('click', async () => {
-  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
-  const lines = gcode.split('\n');
+async function loadRunGCode(gcode: string): Promise<void> {
+  (document.getElementById('run-gcode') as HTMLTextAreaElement).value = gcode;
   try {
-    const check = await postJSON('/api/gcode/parse', {
+    const data = await postJSON('/api/gcode/parse', {
       gcode,
       stock: { widthX: 120, depthY: 120, heightZ: 12, resolutionMm: 1.0 },
       toolRadiusMm: 3.0,
     });
-    viewport.renderSimulation(check.simulation);
-    if (!check.boundsOk) {
-      log(`Bounds Warning: ${check.boundsError}`);
-    }
+    runViewport.renderSimulation(data.simulation);
+    const gouges = data.simulation?.gougeWarnings?.length ?? 0;
+    document.getElementById('run-summary')!.textContent =
+      `Est: ${(data.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
+    document.getElementById('run-bounds-badge')!.textContent = data.boundsOk
+      ? 'Bounds OK'
+      : `Bounds Warning: ${data.boundsError}`;
+  } catch (err) {
+    log(`Run load error: ${(err as Error).message}`);
+  }
+}
+
+async function pushToSimulate(gcode: string): Promise<void> {
+  if (!gcode.trim()) {
+    log('No G-code to send to Simulate');
+    return;
+  }
+  const simBusy = simViewport.isPlaybackActive() || simViewport.getElapsedSec() > 0 || simInUse;
+  if (simBusy && !window.confirm('Simulate already has a job loaded or active. Replace it?')) {
+    return;
+  }
+  simViewport.stopPlayback();
+  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = gcode;
+  simInUse = true;
+  simDirty = true;
+  await inspectGCodeMetadata(gcode);
+  await parseAndSimulate(false);
+  setMode('sim');
+}
+
+async function pushToRun(gcode: string): Promise<void> {
+  if (!gcode.trim()) {
+    log('No G-code to send to Run');
+    return;
+  }
+  if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
+    log('Cannot replace Run job while machine is running or paused.');
+    return;
+  }
+  if (runInUse && !window.confirm('Run / Control already has a job loaded. Replace it?')) {
+    return;
+  }
+  runInUse = true;
+  await loadRunGCode(gcode);
+  setMode('run');
+}
+
+document.getElementById('btn-design-to-sim')!.addEventListener('click', () => {
+  pushToSimulate((document.getElementById('design-gcode') as HTMLTextAreaElement).value);
+});
+
+document.getElementById('btn-design-to-run')!.addEventListener('click', () => {
+  pushToRun((document.getElementById('design-gcode') as HTMLTextAreaElement).value);
+});
+
+document.getElementById('btn-sim-to-run')!.addEventListener('click', () => {
+  pushToRun((document.getElementById('sim-gcode') as HTMLTextAreaElement).value);
+});
+
+document.getElementById('btn-stream')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value;
+  if (!gcode.trim()) {
+    log('Load a G-code file or send a job to Run first');
+    return;
+  }
+  const lines = gcode.split('\n');
+  try {
+    await loadRunGCode(gcode);
     await postJSON('/api/machine/stream', { sessionId, lines });
     log('Job stream started');
   } catch (err) {
@@ -627,7 +746,7 @@ async function inspectGCodeMetadata(gcode: string): Promise<void> {
 }
 
 document.getElementById('btn-save-gcode')!.addEventListener('click', () => {
-  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
+  const gcode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value;
   if (!gcode.trim()) {
     log('No G-code to save');
     return;
@@ -644,19 +763,37 @@ document.getElementById('btn-save-gcode')!.addEventListener('click', () => {
   log(`Saved G-code as ${a.download}`);
 });
 
-const gcodeFileInput = document.getElementById('gcode-file-input') as HTMLInputElement;
-document.getElementById('btn-load-gcode-sim')!.addEventListener('click', () => gcodeFileInput.click());
-document.getElementById('btn-load-gcode-run')!.addEventListener('click', () => gcodeFileInput.click());
-
-gcodeFileInput.addEventListener('change', async () => {
-  const file = gcodeFileInput.files?.[0];
+const simGcodeFileInput = document.getElementById('sim-gcode-file') as HTMLInputElement;
+document.getElementById('btn-load-gcode-sim')!.addEventListener('click', () => simGcodeFileInput.click());
+simGcodeFileInput.addEventListener('change', async () => {
+  const file = simGcodeFileInput.files?.[0];
   if (!file) return;
   const text = await file.text();
-  (document.getElementById('gcode-input') as HTMLTextAreaElement).value = text;
-  log(`Loaded G-code: ${file.name} (${text.split('\n').length} lines)`);
+  simViewport.stopPlayback();
+  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = text;
+  simInUse = true;
+  simDirty = true;
+  log(`Loaded Simulate G-code: ${file.name} (${text.split('\n').length} lines)`);
   await inspectGCodeMetadata(text);
   await parseAndSimulate(false);
-  gcodeFileInput.value = '';
+  simGcodeFileInput.value = '';
+});
+
+const runGcodeFileInput = document.getElementById('run-gcode-file') as HTMLInputElement;
+document.getElementById('btn-load-gcode-run')!.addEventListener('click', () => runGcodeFileInput.click());
+runGcodeFileInput.addEventListener('change', async () => {
+  const file = runGcodeFileInput.files?.[0];
+  if (!file) return;
+  if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
+    log('Cannot load a new Run job while machine is running or paused.');
+    runGcodeFileInput.value = '';
+    return;
+  }
+  const text = await file.text();
+  runInUse = true;
+  log(`Loaded Run G-code: ${file.name} (${text.split('\n').length} lines)`);
+  await loadRunGCode(text);
+  runGcodeFileInput.value = '';
 });
 
 document.querySelectorAll<HTMLButtonElement>('[data-step]').forEach((btn) => {
@@ -690,9 +827,10 @@ function connectWS(): void {
       document.getElementById('dro-y')!.textContent = data.state.wpos.y.toFixed(3);
       document.getElementById('dro-z')!.textContent = data.state.wpos.z.toFixed(3);
       document.getElementById('dro-a')!.textContent = data.state.wpos.a.toFixed(3);
-      viewport.setSpindlePosition(data.state.wpos.x, data.state.wpos.y, data.state.wpos.z);
+      runViewport.setSpindlePosition(data.state.wpos.x, data.state.wpos.y, data.state.wpos.z);
     }
     if (data.state?.status) {
+      currentMachineStatus = data.state.status;
       const stEl = document.getElementById('machine-status')!;
       stEl.textContent = data.state.status;
       stEl.className = `status-${data.state.status}`;
@@ -702,7 +840,7 @@ function connectWS(): void {
       document.getElementById('run-progress-text')!.textContent =
         `Line ${data.currentLine} / ${data.totalLines} (${pct}%)`;
       (document.getElementById('run-progress-bar') as HTMLProgressElement).value = pct;
-      viewport.setStreamProgress(data.currentLine);
+      runViewport.setStreamProgress(data.currentLine);
     }
     if (data.message) log(`[${data.type}] ${data.message}`);
   };
@@ -1042,7 +1180,9 @@ function applyTheme(theme: 'dark' | 'light'): void {
     document.documentElement.removeAttribute('data-theme');
     themeBtn.textContent = '☀ Light';
   }
-  viewport.setTheme(theme);
+  designViewport.setTheme(theme);
+  simViewport.setTheme(theme);
+  runViewport.setTheme(theme);
 }
 
 themeBtn.addEventListener('click', () => {
@@ -1129,12 +1269,23 @@ function renderLayerCheckboxes(shapes: ImportedShape[]): void {
     .join('');
 }
 
-document.getElementById('chk-stock')!.addEventListener('change', (ev) => {
-  viewport.setStockVisible((ev.target as HTMLInputElement).checked);
+document.getElementById('design-chk-stock')!.addEventListener('change', (ev) => {
+  designViewport.setStockVisible((ev.target as HTMLInputElement).checked);
 });
-
-document.getElementById('chk-rapids')!.addEventListener('change', (ev) => {
-  viewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
+document.getElementById('design-chk-rapids')!.addEventListener('change', (ev) => {
+  designViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
+});
+document.getElementById('sim-chk-stock')!.addEventListener('change', (ev) => {
+  simViewport.setStockVisible((ev.target as HTMLInputElement).checked);
+});
+document.getElementById('sim-chk-rapids')!.addEventListener('change', (ev) => {
+  simViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
+});
+document.getElementById('run-chk-stock')!.addEventListener('change', (ev) => {
+  runViewport.setStockVisible((ev.target as HTMLInputElement).checked);
+});
+document.getElementById('run-chk-rapids')!.addEventListener('change', (ev) => {
+  runViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
 });
 
 let rasterBase64 = '';
@@ -1142,8 +1293,9 @@ let currentSourcePath = '';
 
 async function importVectorContent(format: 'svg' | 'dxf', content: string, label: string): Promise<void> {
   rasterBase64 = '';
+  designInUse = true;
   setDesignFileKind('vector');
-  document.getElementById('sim-summary')!.textContent = 'Imported — click Generate Toolpath';
+  document.getElementById('design-summary')!.textContent = 'Imported — click Generate Toolpath';
   try {
     const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
     importedShapes = doc.shapes || [];
@@ -1153,7 +1305,7 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
     log(`Imported ${importedShapes.length} shapes from ${label} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
     if (Array.isArray(doc.warnings)) {
       for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
-      document.getElementById('bounds-badge')!.textContent =
+      document.getElementById('design-bounds-badge')!.textContent =
         doc.warnings.length > 0 ? `⚠ ${doc.warnings[0]}` : 'Import OK';
     }
   } catch (err) {
@@ -1163,8 +1315,11 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
 
 document.getElementById('btn-reload-source')!.addEventListener('click', async () => {
   if (!inspectedSourceData) return;
+  if (designInUse && !window.confirm('Design / CAM already has a file open. Replace it with the source file?')) {
+    return;
+  }
   currentSourcePath = inspectedSourceData.sourcePath || inspectedSourceData.fileName;
-  viewport.clear();
+  designViewport.clear();
   if (inspectedSourceData.format === 'svg' || inspectedSourceData.format === 'dxf') {
     await importVectorContent(
       inspectedSourceData.format as 'svg' | 'dxf',
@@ -1174,8 +1329,9 @@ document.getElementById('btn-reload-source')!.addEventListener('click', async ()
   } else if (inspectedSourceData.format === 'raster') {
     importedShapes = [];
     rasterBase64 = inspectedSourceData.imageBase64 || '';
+    designInUse = true;
     setDesignFileKind('raster');
-    document.getElementById('sim-summary')!.textContent = 'Loaded image — click Generate Relief';
+    document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     log(`Reloaded raster source: ${inspectedSourceData.fileName}`);
   }
   setMode('design');
@@ -1207,8 +1363,8 @@ document.getElementById('design-file')!.addEventListener('change', async (ev) =>
   }
   currentSourcePath = (file as File & { path?: string }).path || file.name;
   const lower = file.name.toLowerCase();
-  viewport.clear();
-  (document.getElementById('gcode-input') as HTMLTextAreaElement).value = '';
+  designViewport.clear();
+  (document.getElementById('design-gcode') as HTMLTextAreaElement).value = '';
 
   if (lower.endsWith('.svg') || lower.endsWith('.dxf')) {
     const content = await file.text();
@@ -1219,8 +1375,9 @@ document.getElementById('design-file')!.addEventListener('change', async (ev) =>
 
   if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
     importedShapes = [];
+    designInUse = true;
     setDesignFileKind('raster');
-    document.getElementById('sim-summary')!.textContent = 'Loaded image — click Generate Relief';
+    document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     const reader = new FileReader();
     reader.onload = () => {
       const res = String(reader.result || '');
@@ -1304,11 +1461,12 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
         resolutionMm: Math.max(0.5, Math.min(1.0, Math.max(importedDocWidth, importedDocHeight) / 300)),
       },
     });
-    (document.getElementById('gcode-input') as HTMLTextAreaElement).value = res.gcode;
-    viewport.renderSimulation(res.simulation);
+    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
+    designViewport.renderSimulation(res.simulation);
     const gouges = res.simulation?.gougeWarnings?.length ?? 0;
-    document.getElementById('sim-summary')!.textContent =
+    document.getElementById('design-summary')!.textContent =
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
+    document.getElementById('design-bounds-badge')!.textContent = 'Toolpath Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
   } catch (err) {
     log(`CAM error: ${(err as Error).message}`);
@@ -1350,11 +1508,12 @@ document.getElementById('btn-raster-gen')!.addEventListener('click', async () =>
         },
       },
     });
-    (document.getElementById('gcode-input') as HTMLTextAreaElement).value = res.gcode;
-    viewport.renderSimulation(res.simulation);
+    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
+    designViewport.renderSimulation(res.simulation);
     const gouges = res.simulation?.gougeWarnings?.length ?? 0;
-    document.getElementById('sim-summary')!.textContent =
+    document.getElementById('design-summary')!.textContent =
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
+    document.getElementById('design-bounds-badge')!.textContent = 'Relief Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of relief G-code`);
   } catch (err) {
     log(`Raster CAM error: ${(err as Error).message}`);
