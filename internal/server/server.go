@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -22,6 +24,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
+	"github.com/cumminsd/cnc-controller/internal/tool"
 	"github.com/cumminsd/cnc-controller/internal/updater"
 )
 
@@ -32,6 +35,7 @@ type Config struct {
 	Assets     fs.FS
 	Settings   *config.Store
 	Profiles   profile.Store
+	Tools      tool.Store
 	Updater    *updater.Updater
 	ListPorts  func() ([]string, error)
 	DialSerial func(port string, baud int) (controller.Transport, error)
@@ -83,8 +87,12 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/profiles", s.handleListProfiles)
 	s.mux.HandleFunc("POST /api/profiles", s.handleSaveProfile)
 	s.mux.HandleFunc("DELETE /api/profiles/{id}", s.handleDeleteProfile)
+	s.mux.HandleFunc("GET /api/tools", s.handleListTools)
+	s.mux.HandleFunc("POST /api/tools", s.handleSaveTool)
+	s.mux.HandleFunc("DELETE /api/tools/{id}", s.handleDeleteTool)
 	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
 	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
+	s.mux.HandleFunc("POST /api/gcode/inspect", s.handleInspectGCode)
 	s.mux.HandleFunc("POST /api/cam/import", s.handleCAMImport)
 	s.mux.HandleFunc("POST /api/cam/generate", s.handleCAMGenerate)
 	s.mux.HandleFunc("POST /api/cam/raster", s.handleCAMRaster)
@@ -552,6 +560,49 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
 }
 
+func (s *Server) handleListTools(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.Tools == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"tools": []tool.ToolDefinition{}})
+		return
+	}
+	list, err := s.cfg.Tools.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tools": list})
+}
+
+func (s *Server) handleSaveTool(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Tools == nil {
+		writeErr(w, http.StatusNotImplemented, "tool store not configured")
+		return
+	}
+	var tl tool.ToolDefinition
+	if err := json.NewDecoder(r.Body).Decode(&tl); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.cfg.Tools.Save(tl); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tool": tl})
+}
+
+func (s *Server) handleDeleteTool(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Tools == nil {
+		writeErr(w, http.StatusNotImplemented, "tool store not configured")
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.cfg.Tools.Delete(id); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
 func (s *Server) handleCAMImport(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Format      string  `json:"format"` // "svg" or "dxf"
@@ -585,8 +636,9 @@ func (s *Server) handleCAMImport(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Job   cam.Job   `json:"job"`
-		Stock sim.Stock `json:"stock"`
+		Job        cam.Job   `json:"job"`
+		Stock      sim.Stock `json:"stock"`
+		SourcePath string    `json:"sourcePath"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -597,6 +649,7 @@ func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	nc = gcode.FormatHeader(s.cfg.Version, req.SourcePath) + nc
 	prog, err := gcode.Parse(strings.NewReader(nc))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -623,6 +676,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		ImageBase64 string           `json:"imageBase64"`
 		Options     raster.Options   `json:"options"`
 		Job         raster.JobConfig `json:"job"`
+		SourcePath  string           `json:"sourcePath"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -643,6 +697,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	nc = gcode.FormatHeader(s.cfg.Version, req.SourcePath) + nc
 	prog, err := gcode.Parse(strings.NewReader(nc))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, err.Error())
@@ -664,6 +719,43 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		"program":    prog,
 		"simulation": simRes,
 	})
+}
+
+func (s *Server) handleInspectGCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		GCode string `json:"gcode"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	meta := gcode.ParseMetadata(strings.NewReader(req.GCode))
+	resp := map[string]any{
+		"metadata":     meta,
+		"sourceExists": false,
+	}
+	if meta.SourcePath != "" {
+		if info, err := os.Stat(meta.SourcePath); err == nil && info.Mode().IsRegular() {
+			ext := strings.ToLower(filepath.Ext(meta.SourcePath))
+			switch ext {
+			case ".svg", ".dxf":
+				if data, err := os.ReadFile(meta.SourcePath); err == nil {
+					resp["sourceExists"] = true
+					resp["format"] = strings.TrimPrefix(ext, ".")
+					resp["fileName"] = filepath.Base(meta.SourcePath)
+					resp["content"] = string(data)
+				}
+			case ".png", ".jpg", ".jpeg":
+				if data, err := os.ReadFile(meta.SourcePath); err == nil {
+					resp["sourceExists"] = true
+					resp["format"] = "raster"
+					resp["fileName"] = filepath.Base(meta.SourcePath)
+					resp["imageBase64"] = base64.StdEncoding.EncodeToString(data)
+				}
+			}
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func mathMax(a, b float64) float64 {

@@ -17,9 +17,10 @@ const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="topbar">
     <div class="tabs">
-      <button class="tab-btn active" data-mode="design">1. Design / CAM</button>
-      <button class="tab-btn" data-mode="sim">2. Simulate</button>
-      <button class="tab-btn" data-mode="run">3. Run / Control</button>
+      <button class="tab-btn active" data-mode="design">Design / CAM</button>
+      <button class="tab-btn" data-mode="sim">Simulate</button>
+      <button class="tab-btn" data-mode="run">Run / Control</button>
+      <button class="tab-btn" data-mode="config">Configure</button>
     </div>
     <div class="status-pill">
       <span id="version-badge" style="color:var(--text-muted);"></span>
@@ -42,6 +43,9 @@ app.innerHTML = `
 
         <div id="cam-vector-fields" style="display:none; flex-direction:column; gap:10px;">
           <strong>2.5D CAM (SVG / DXF)</strong>
+          <label class="cfg-field">Tool
+            <select id="cam-tool-select"></select>
+          </label>
           <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:12px;"></div>
           <select id="cam-op">
             <option value="profile-outside">Profile (Outside)</option>
@@ -49,15 +53,17 @@ app.innerHTML = `
             <option value="profile-on">On Path (Engrave / V-Bit)</option>
             <option value="pocket">Pocket</option>
           </select>
-          <div style="display:flex; gap:6px;">
+          <label class="cfg-field">Target Depth (mm)
             <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
-            <input id="cam-diam" type="number" step="0.5" value="6.0" title="Tool Diameter (mm)" placeholder="Bit mm" />
-          </div>
+          </label>
           <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
         </div>
 
         <div id="cam-raster-fields" style="display:none; flex-direction:column; gap:10px;">
           <strong>Raster Relief (PNG / JPG)</strong>
+          <label class="cfg-field">Finish Tool
+            <select id="raster-tool-select"></select>
+          </label>
           <div style="display:flex; gap:6px;">
             <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
             <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
@@ -91,10 +97,63 @@ app.innerHTML = `
           <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
         </div>
       </div>
+      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>Machine Profiles</strong>
+          <button id="cfg-machine-new" class="btn btn-icon">+ New Machine</button>
+        </div>
+        <select id="cfg-machine-select"></select>
+        <div class="cfg-grid-2">
+          <label class="cfg-field">Name <input id="cfg-m-name" /></label>
+          <label class="cfg-field">Connection
+            <select id="cfg-m-conn">
+              <option value="serial">USB Serial</option>
+              <option value="tcp">Network (TCP / grblHAL)</option>
+            </select>
+          </label>
+        </div>
+        <div class="cfg-grid-2">
+          <label class="cfg-field">Port / Host <input id="cfg-m-target" /></label>
+          <label class="cfg-field">Baud Rate <input id="cfg-m-baud" type="number" value="115200" /></label>
+        </div>
+        <div class="cfg-grid-2">
+          <label class="cfg-field">Tool Head
+            <select id="cfg-m-head">
+              <option value="spindle">Spindle</option>
+              <option value="laser">Laser</option>
+              <option value="plasma">Plasma</option>
+            </select>
+          </label>
+          <label class="cfg-field">Axes Count <input id="cfg-m-axes" type="number" min="3" max="6" value="3" /></label>
+        </div>
+        <div class="cfg-grid-3">
+          <label class="cfg-field">Safe Z (mm) <input id="cfg-m-safez" type="number" step="1" /></label>
+          <label class="cfg-field">Max Feed (mm/min) <input id="cfg-m-maxfeed" type="number" step="100" /></label>
+          <label class="cfg-field">Probe Plate (mm) <input id="cfg-m-probe" type="number" step="0.1" /></label>
+        </div>
+        <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+          <input id="cfg-m-limits-en" type="checkbox" style="width:auto;" checked /> Enable Soft-Limit Envelope
+        </label>
+        <div class="cfg-grid-3">
+          <label class="cfg-field">Min X (mm) <input id="cfg-m-minx" type="number" step="1" /></label>
+          <label class="cfg-field">Min Y (mm) <input id="cfg-m-miny" type="number" step="1" /></label>
+          <label class="cfg-field">Min Z (mm) <input id="cfg-m-minz" type="number" step="1" /></label>
+        </div>
+        <div class="cfg-grid-3">
+          <label class="cfg-field">Max X (mm) <input id="cfg-m-maxx" type="number" step="1" /></label>
+          <label class="cfg-field">Max Y (mm) <input id="cfg-m-maxy" type="number" step="1" /></label>
+          <label class="cfg-field">Max Z (mm) <input id="cfg-m-maxz" type="number" step="1" /></label>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <button id="cfg-machine-save" class="btn btn-primary" style="flex:1;">Save Machine</button>
+          <button id="cfg-machine-del" class="btn btn-stop">Delete</button>
+        </div>
+        <div id="cfg-machine-msg" style="font-size:12px; color:var(--text-muted);"></div>
+      </div>
     </div>
 
-    <!-- CENTER VIEWPORT (SHARED ACROSS ALL MODES) -->
-    <div class="panel">
+    <!-- CENTER VIEWPORT (SHARED ACROSS DESIGN/SIM/RUN) -->
+    <div class="panel" data-modes="design sim run">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <strong>3D Toolpath &amp; Material Removal</strong>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
@@ -103,14 +162,43 @@ app.innerHTML = `
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
           <input id="chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
         </label>
+        <label data-modes="sim" style="display:inline-flex; align-items:center; gap:6px; font-size:13px; width:auto;">
+          Speed
+          <select id="sim-speed" style="width:auto; padding:4px 26px 4px 8px; font-size:12px;">
+            <option value="25">25%</option>
+            <option value="50">50%</option>
+            <option value="100" selected>100%</option>
+            <option value="200">200%</option>
+            <option value="500">500%</option>
+            <option value="1000">1000%</option>
+            <option value="2500">2500%</option>
+          </select>
+        </label>
         <span id="sim-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
       </div>
       <div id="viewport" class="viewport-wrap">
         <div class="viewport-overlay" id="bounds-badge">No G-code loaded</div>
       </div>
       <textarea id="gcode-input" rows="4" spellcheck="false">${sampleGcode}</textarea>
-      <div style="display:flex; gap:8px;">
-        <button id="btn-simulate" class="btn btn-primary" style="flex:1;">Parse &amp; Simulate</button>
+      <input id="gcode-file-input" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
+      <div style="display:flex; gap:8px; align-items:center;">
+        <button id="btn-save-gcode" class="btn btn-primary" style="flex:1;" data-modes="design">Save G-Code (.nc)</button>
+        <button id="btn-load-gcode-sim" class="btn" data-modes="sim">Load G-Code</button>
+        <div class="tape-bar" data-modes="sim">
+          <button id="btn-sim-rew" class="btn btn-tape" title="Reverse / Forward">
+            <svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
+          </button>
+          <button id="btn-simulate" class="btn btn-resume btn-tape" title="Play Simulation">
+            <svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>
+          </button>
+          <button id="btn-sim-pause" class="btn btn-hold btn-tape" title="Pause Simulation">
+            <svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>
+          </button>
+          <button id="btn-sim-ff" class="btn btn-tape" title="Fast Forward (2x Speed)">
+            <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
+          </button>
+        </div>
+        <button id="btn-load-gcode-run" class="btn" data-modes="run">Load G-Code</button>
         <button id="btn-stream" class="btn btn-resume" style="flex:1;" data-modes="run">Run Job</button>
       </div>
     </div>
@@ -147,6 +235,10 @@ app.innerHTML = `
       <div data-modes="sim" style="display:flex; flex-direction:column; gap:10px;">
         <strong>Pre-Flight &amp; Recovery</strong>
         <div id="sim-preflight" style="font-size:13px; color:var(--text-secondary);">Run Parse &amp; Simulate to inspect bounds and gouge checks.</div>
+        <div id="gcode-meta-banner" style="display:none; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border); font-size:12px;">
+          <span id="gcode-meta-text"></span>
+          <button id="btn-reload-source" class="btn btn-icon" style="display:none;">↻ Reload Source in Design</button>
+        </div>
         <hr style="border-color:var(--border); width:100%;">
         <strong>Start from Line</strong>
         <div style="display:flex; gap:6px;">
@@ -164,6 +256,13 @@ app.innerHTML = `
           <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
           <button id="btn-resume" class="btn btn-resume">RESUME (~)</button>
           <button id="btn-stop" class="btn btn-stop">STOP (0x18)</button>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:4px; font-size:12px;">
+          <div style="display:flex; justify-content:space-between;">
+            <strong>Cut Progress</strong>
+            <span id="run-progress-text" style="color:var(--text-muted);">Idle (0%)</span>
+          </div>
+          <progress id="run-progress-bar" max="100" value="0" style="width:100%; height:10px;"></progress>
         </div>
         <strong>Jog Pad</strong>
         <div class="jog-grid">
@@ -188,8 +287,63 @@ app.innerHTML = `
         </div>
       </div>
 
-      <strong>Console</strong>
-      <div id="console-log" class="console-log" style="flex:1; min-height:140px;"></div>
+      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>Tool Library</strong>
+          <button id="cfg-tool-new" class="btn btn-icon">+ New Tool</button>
+        </div>
+        <div class="cfg-grid-2">
+          <select id="cfg-tool-filter">
+            <option value="all">All Tool Types</option>
+            <option value="flat">Flat Endmills</option>
+            <option value="ball">Ball Nose</option>
+            <option value="vbit">V-Bits</option>
+            <option value="surfacing">Surfacing</option>
+            <option value="drill">Drills</option>
+          </select>
+          <select id="cfg-tool-select"></select>
+        </div>
+        <div class="cfg-grid-2">
+          <label class="cfg-field">Name <input id="cfg-t-name" /></label>
+          <label class="cfg-field">Type
+            <select id="cfg-t-type">
+              <option value="flat">Flat Endmill</option>
+              <option value="ball">Ball Nose</option>
+              <option value="vbit">V-Bit</option>
+              <option value="surfacing">Surfacing</option>
+              <option value="drill">Drill</option>
+            </select>
+          </label>
+        </div>
+        <div class="cfg-grid-3">
+          <label class="cfg-field">Tool # <input id="cfg-t-num" type="number" min="1" /></label>
+          <label class="cfg-field">Diameter (mm) <input id="cfg-t-diam" type="number" step="0.1" /></label>
+          <label class="cfg-field">Flute Len (mm) <input id="cfg-t-flute" type="number" step="0.5" /></label>
+        </div>
+        <div class="cfg-grid-3">
+          <label class="cfg-field">Angle (deg) <input id="cfg-t-angle" type="number" step="1" /></label>
+          <label class="cfg-field">Flutes <input id="cfg-t-flutes" type="number" min="1" /></label>
+          <label class="cfg-field">Material <input id="cfg-t-material" placeholder="Carbide" /></label>
+        </div>
+        <div class="cfg-grid-2">
+          <label class="cfg-field">Stepdown (mm) <input id="cfg-t-stepdown" type="number" step="0.25" /></label>
+          <label class="cfg-field">Stepover (%) <input id="cfg-t-stepover" type="number" step="5" /></label>
+        </div>
+        <div class="cfg-grid-3">
+          <label class="cfg-field">Feed (mm/min) <input id="cfg-t-feed" type="number" step="50" /></label>
+          <label class="cfg-field">Plunge (mm/min) <input id="cfg-t-plunge" type="number" step="25" /></label>
+          <label class="cfg-field">Spindle RPM <input id="cfg-t-rpm" type="number" step="500" /></label>
+        </div>
+        <label class="cfg-field">Notes <input id="cfg-t-notes" /></label>
+        <div style="display:flex; gap:8px;">
+          <button id="cfg-tool-save" class="btn btn-primary" style="flex:1;">Save Tool</button>
+          <button id="cfg-tool-del" class="btn btn-stop">Delete</button>
+        </div>
+        <div id="cfg-tool-msg" style="font-size:12px; color:var(--text-muted);"></div>
+      </div>
+
+      <strong data-modes="design sim run">Console</strong>
+      <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:140px;"></div>
     </div>
   </div>
 `;
@@ -199,7 +353,7 @@ const consoleEl = document.getElementById('console-log')!;
 const workspaceEl = document.getElementById('workspace')!;
 let jogStep = 1;
 
-function setMode(mode: 'design' | 'sim' | 'run'): void {
+function setMode(mode: 'design' | 'sim' | 'run' | 'config'): void {
   workspaceEl.setAttribute('data-mode', mode);
   document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -212,7 +366,7 @@ function setMode(mode: 'design' | 'sim' | 'run'): void {
 
 document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const m = (btn.dataset.mode as 'design' | 'sim' | 'run') || 'design';
+    const m = (btn.dataset.mode as 'design' | 'sim' | 'run' | 'config') || 'design';
     setMode(m);
   });
 });
@@ -233,7 +387,88 @@ async function postJSON(url: string, body: unknown): Promise<any> {
   return data;
 }
 
-async function parseAndSimulate(): Promise<void> {
+let lastGouges = 0;
+let simDirty = true;
+
+document.getElementById('gcode-input')!.addEventListener('input', () => {
+  simDirty = true;
+});
+
+function getSimSpeedPct(): number {
+  return parseFloat((document.getElementById('sim-speed') as HTMLSelectElement).value) || 100;
+}
+
+const svgPlay = '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>';
+const svgStop = '<svg viewBox="0 0 24 24"><path d="M6 6h12v12H6z"/></svg>';
+const svgPause = '<svg viewBox="0 0 24 24"><path d="M6 19h4V5H6v14zm8-14v14h4V5h-4z"/></svg>';
+const svgResume = '<svg viewBox="0 0 24 24"><path d="M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"/></svg>';
+
+let lastTapeUiKey = '';
+
+viewport.onPlaybackProgress = (elapsedSec, totalSec, playing, direction, fastForward) => {
+  const el = document.getElementById('sim-summary')!;
+  const paused = !playing && elapsedSec > 0 && elapsedSec < totalSec;
+  const active = playing || paused;
+  const uiKey = `${active ? 1 : 0}:${paused ? 1 : 0}:${direction}:${fastForward ? 1 : 0}`;
+
+  if (uiKey !== lastTapeUiKey) {
+    lastTapeUiKey = uiKey;
+    const playStopBtn = document.getElementById('btn-simulate') as HTMLButtonElement | null;
+    const pauseBtn = document.getElementById('btn-sim-pause') as HTMLButtonElement | null;
+    const rewBtn = document.getElementById('btn-sim-rew') as HTMLButtonElement | null;
+    const ffBtn = document.getElementById('btn-sim-ff') as HTMLButtonElement | null;
+
+    if (playStopBtn) {
+      playStopBtn.innerHTML = active ? svgStop : svgPlay;
+      playStopBtn.title = active ? 'Stop & Rewind to Start' : 'Play Simulation';
+      playStopBtn.classList.toggle('btn-stop', active);
+      playStopBtn.classList.toggle('btn-resume', !active);
+    }
+    if (pauseBtn) {
+      pauseBtn.innerHTML = paused ? svgResume : svgPause;
+      pauseBtn.title = paused ? 'Resume Simulation' : 'Pause Simulation';
+      pauseBtn.classList.toggle('btn-resume', paused);
+      pauseBtn.classList.toggle('btn-hold', !paused);
+    }
+    if (rewBtn) rewBtn.classList.toggle('active', direction === -1);
+    if (ffBtn) ffBtn.classList.toggle('active', fastForward);
+  }
+
+  const tags: string[] = [];
+  if (direction === -1) tags.push('REV');
+  if (fastForward) tags.push('2x');
+  const tagStr = tags.length > 0 ? ` [${tags.join(' ')}]` : '';
+
+  el.textContent = playing
+    ? `Sim${tagStr}: ${elapsedSec.toFixed(1)}s / ${totalSec.toFixed(1)}s | Gouges: ${lastGouges}`
+    : paused
+      ? `Paused${tagStr}: ${elapsedSec.toFixed(1)}s / ${totalSec.toFixed(1)}s | Gouges: ${lastGouges}`
+      : `Est: ${totalSec.toFixed(1)}s | Gouges: ${lastGouges}`;
+};
+
+document.getElementById('sim-speed')!.addEventListener('change', () => {
+  viewport.setPlaybackSpeed(getSimSpeedPct());
+});
+
+document.getElementById('btn-sim-pause')!.addEventListener('click', () => {
+  if (viewport.isPlaybackActive()) {
+    viewport.pausePlayback();
+  } else if (!simDirty && viewport.hasTimeline() && viewport.getElapsedSec() > 0 && viewport.getElapsedSec() < viewport.getTotalDurationSec()) {
+    viewport.resumePlayback(getSimSpeedPct());
+  } else {
+    parseAndSimulate(true);
+  }
+});
+
+document.getElementById('btn-sim-rew')!.addEventListener('click', () => {
+  viewport.toggleReverse(getSimSpeedPct());
+});
+
+document.getElementById('btn-sim-ff')!.addEventListener('click', () => {
+  viewport.toggleFastForward();
+});
+
+async function parseAndSimulate(play = false): Promise<void> {
   const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
   try {
     const data = await postJSON('/api/gcode/parse', {
@@ -243,20 +478,33 @@ async function parseAndSimulate(): Promise<void> {
     });
     const sim: SimResult = data.simulation;
     viewport.renderSimulation(sim);
-    const gouges = sim.gougeWarnings?.length ?? 0;
-    const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${gouges}`;
+    simDirty = false;
+    lastGouges = sim.gougeWarnings?.length ?? 0;
+    const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${lastGouges}`;
     document.getElementById('sim-summary')!.textContent = summary;
     document.getElementById('bounds-badge')!.textContent = data.boundsOk
       ? 'Bounds OK'
       : `Bounds Warning: ${data.boundsError}`;
     document.getElementById('sim-preflight')!.textContent =
       `${summary} | ${data.boundsOk ? 'Soft-limit bounds OK' : data.boundsError}`;
+    if (play) {
+      viewport.startPlayback(getSimSpeedPct());
+    }
   } catch (err) {
     log(`Simulate error: ${(err as Error).message}`);
   }
 }
 
-document.getElementById('btn-simulate')!.addEventListener('click', parseAndSimulate);
+document.getElementById('btn-simulate')!.addEventListener('click', () => {
+  const active =
+    viewport.isPlaybackActive() ||
+    (viewport.hasTimeline() && viewport.getElapsedSec() > 0 && viewport.getElapsedSec() < viewport.getTotalDurationSec());
+  if (active) {
+    viewport.stopPlayback();
+    return;
+  }
+  parseAndSimulate(true);
+});
 
 document.getElementById('btn-hold')!.addEventListener('click', () =>
   postJSON('/api/machine/realtime', { sessionId, cmd: '!' }).catch((e) => log(e.message))
@@ -323,13 +571,92 @@ document.getElementById('btn-recover')!.addEventListener('click', async () => {
 });
 
 document.getElementById('btn-stream')!.addEventListener('click', async () => {
-  const lines = (document.getElementById('gcode-input') as HTMLTextAreaElement).value.split('\n');
+  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
+  const lines = gcode.split('\n');
   try {
+    const check = await postJSON('/api/gcode/parse', {
+      gcode,
+      stock: { widthX: 120, depthY: 120, heightZ: 12, resolutionMm: 1.0 },
+      toolRadiusMm: 3.0,
+    });
+    viewport.renderSimulation(check.simulation);
+    if (!check.boundsOk) {
+      log(`Bounds Warning: ${check.boundsError}`);
+    }
     await postJSON('/api/machine/stream', { sessionId, lines });
     log('Job stream started');
   } catch (err) {
     log(`Stream error: ${(err as Error).message}`);
   }
+});
+
+let inspectedSourceData: { format: string; fileName: string; content?: string; imageBase64?: string; sourcePath?: string } | null = null;
+
+async function inspectGCodeMetadata(gcode: string): Promise<void> {
+  const banner = document.getElementById('gcode-meta-banner')!;
+  const textEl = document.getElementById('gcode-meta-text')!;
+  const reloadBtn = document.getElementById('btn-reload-source') as HTMLButtonElement;
+  try {
+    const res = await postJSON('/api/gcode/inspect', { gcode });
+    const meta = res.metadata || {};
+    if (!meta.generatedByMe) {
+      banner.style.display = 'none';
+      inspectedSourceData = null;
+      return;
+    }
+    banner.style.display = 'flex';
+    textEl.textContent = meta.sourcePath
+      ? `Created by ${meta.generator} | Source: ${meta.sourcePath}`
+      : `Created by ${meta.generator}`;
+    if (res.sourceExists) {
+      inspectedSourceData = {
+        format: res.format,
+        fileName: res.fileName,
+        content: res.content,
+        imageBase64: res.imageBase64,
+        sourcePath: meta.sourcePath,
+      };
+      reloadBtn.style.display = 'inline-flex';
+    } else {
+      inspectedSourceData = null;
+      reloadBtn.style.display = 'none';
+    }
+  } catch {
+    banner.style.display = 'none';
+  }
+}
+
+document.getElementById('btn-save-gcode')!.addEventListener('click', () => {
+  const gcode = (document.getElementById('gcode-input') as HTMLTextAreaElement).value;
+  if (!gcode.trim()) {
+    log('No G-code to save');
+    return;
+  }
+  const blob = new Blob([gcode], { type: 'text/plain;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = currentSourcePath
+    ? `${currentSourcePath.replace(/^.*[\\/]/, '').replace(/\.[^.]+$/, '')}.nc`
+    : 'toolpath.nc';
+  a.click();
+  URL.revokeObjectURL(url);
+  log(`Saved G-code as ${a.download}`);
+});
+
+const gcodeFileInput = document.getElementById('gcode-file-input') as HTMLInputElement;
+document.getElementById('btn-load-gcode-sim')!.addEventListener('click', () => gcodeFileInput.click());
+document.getElementById('btn-load-gcode-run')!.addEventListener('click', () => gcodeFileInput.click());
+
+gcodeFileInput.addEventListener('change', async () => {
+  const file = gcodeFileInput.files?.[0];
+  if (!file) return;
+  const text = await file.text();
+  (document.getElementById('gcode-input') as HTMLTextAreaElement).value = text;
+  log(`Loaded G-code: ${file.name} (${text.split('\n').length} lines)`);
+  await inspectGCodeMetadata(text);
+  await parseAndSimulate(false);
+  gcodeFileInput.value = '';
 });
 
 document.querySelectorAll<HTMLButtonElement>('[data-step]').forEach((btn) => {
@@ -370,6 +697,13 @@ function connectWS(): void {
       stEl.textContent = data.state.status;
       stEl.className = `status-${data.state.status}`;
     }
+    if (data.type === 'progress' && data.totalLines > 0) {
+      const pct = Math.min(100, Math.round((data.currentLine / data.totalLines) * 100));
+      document.getElementById('run-progress-text')!.textContent =
+        `Line ${data.currentLine} / ${data.totalLines} (${pct}%)`;
+      (document.getElementById('run-progress-bar') as HTMLProgressElement).value = pct;
+      viewport.setStreamProgress(data.currentLine);
+    }
     if (data.message) log(`[${data.type}] ${data.message}`);
   };
   ws.onclose = () => setTimeout(connectWS, 2000);
@@ -382,19 +716,123 @@ fetch('/api/health')
   })
   .catch(() => {});
 
+interface Axes {
+  x: number;
+  y: number;
+  z: number;
+  a?: number;
+  b?: number;
+  c?: number;
+}
+
 interface MachineProfile {
   id: string;
   name: string;
   connectionKind: string;
   target: string;
+  baudRate: number;
+  headType: string;
+  axesCount: number;
+  safeZ: number;
+  maxFeedMmPerMin: number;
+  probePlateThickness: number;
+  limits: {
+    enabled: boolean;
+    min: Axes;
+    max: Axes;
+  };
+}
+
+interface ToolDefinition {
+  id: string;
+  number: number;
+  name: string;
+  type: string;
+  diameterMm: number;
+  fluteLengthMm: number;
+  angleDeg: number;
+  stepdownMm: number;
+  stepoverPct: number;
+  feedMmPerMin: number;
+  plungeMmPerMin: number;
+  spindleRpm: number;
+  flutes?: number;
+  material?: string;
+  notes?: string;
 }
 
 const profileSelect = document.getElementById('profile-select') as HTMLSelectElement;
+const cfgMachineSelect = document.getElementById('cfg-machine-select') as HTMLSelectElement;
+const cfgToolFilter = document.getElementById('cfg-tool-filter') as HTMLSelectElement;
+const cfgToolSelect = document.getElementById('cfg-tool-select') as HTMLSelectElement;
+const camToolSelect = document.getElementById('cam-tool-select') as HTMLSelectElement;
+const rasterToolSelect = document.getElementById('raster-tool-select') as HTMLSelectElement;
+
 let loadedProfiles: MachineProfile[] = [];
+let activeProfile: MachineProfile | null = null;
+let loadedTools: ToolDefinition[] = [];
+let editingMachineId = '';
+let editingToolId = '';
+
+function valNum(id: string, fallback = 0): number {
+  const v = parseFloat((document.getElementById(id) as HTMLInputElement).value);
+  return Number.isFinite(v) ? v : fallback;
+}
+
+function setVal(id: string, val: string | number): void {
+  (document.getElementById(id) as HTMLInputElement | HTMLSelectElement).value = String(val);
+}
 
 function applyProfile(p: MachineProfile): void {
-  (document.getElementById('conn-kind') as HTMLSelectElement).value = p.connectionKind || 'serial';
-  (document.getElementById('conn-target') as HTMLInputElement).value = p.target || '';
+  activeProfile = p;
+  setVal('conn-kind', p.connectionKind || 'serial');
+  setVal('conn-target', p.target || '');
+  if (profileSelect.value !== p.id) profileSelect.value = p.id;
+}
+
+function populateMachineForm(p: MachineProfile | null): void {
+  editingMachineId = p?.id ?? '';
+  setVal('cfg-m-name', p?.name ?? '');
+  setVal('cfg-m-conn', p?.connectionKind ?? 'serial');
+  setVal('cfg-m-target', p?.target ?? '/dev/ttyUSB0');
+  setVal('cfg-m-baud', p?.baudRate ?? 115200);
+  setVal('cfg-m-head', p?.headType ?? 'spindle');
+  setVal('cfg-m-axes', p?.axesCount ?? 3);
+  setVal('cfg-m-safez', p?.safeZ ?? 15);
+  setVal('cfg-m-maxfeed', p?.maxFeedMmPerMin ?? 3000);
+  setVal('cfg-m-probe', p?.probePlateThickness ?? 12.7);
+  (document.getElementById('cfg-m-limits-en') as HTMLInputElement).checked = p?.limits?.enabled ?? true;
+  setVal('cfg-m-minx', p?.limits?.min?.x ?? 0);
+  setVal('cfg-m-miny', p?.limits?.min?.y ?? 0);
+  setVal('cfg-m-minz', p?.limits?.min?.z ?? -100);
+  setVal('cfg-m-maxx', p?.limits?.max?.x ?? 300);
+  setVal('cfg-m-maxy', p?.limits?.max?.y ?? 300);
+  setVal('cfg-m-maxz', p?.limits?.max?.z ?? 0);
+}
+
+function renderProfileSelects(selectId?: string): void {
+  const opts = loadedProfiles.map((p) => `<option value="${p.id}">${p.name}</option>`).join('');
+  profileSelect.innerHTML = opts;
+  cfgMachineSelect.innerHTML = opts;
+  const targetId = selectId && loadedProfiles.some((p) => p.id === selectId)
+    ? selectId
+    : loadedProfiles[0]?.id;
+  if (targetId) {
+    const found = loadedProfiles.find((p) => p.id === targetId)!;
+    profileSelect.value = found.id;
+    cfgMachineSelect.value = found.id;
+    applyProfile(found);
+    populateMachineForm(found);
+  } else {
+    populateMachineForm(null);
+  }
+}
+
+async function refreshProfiles(selectId?: string): Promise<void> {
+  const res = await fetch('/api/profiles');
+  const d = await res.json();
+  loadedProfiles = d.profiles || [];
+  renderProfileSelects(selectId);
 }
 
 profileSelect.addEventListener('change', () => {
@@ -402,16 +840,195 @@ profileSelect.addEventListener('change', () => {
   if (found) applyProfile(found);
 });
 
-fetch('/api/profiles')
-  .then((r) => r.json())
-  .then((d) => {
-    loadedProfiles = d.profiles || [];
-    profileSelect.innerHTML = loadedProfiles
-      .map((p) => `<option value="${p.id}">${p.name}</option>`)
-      .join('');
-    if (loadedProfiles.length > 0) applyProfile(loadedProfiles[0]);
-  })
-  .catch(() => {});
+cfgMachineSelect.addEventListener('change', () => {
+  const found = loadedProfiles.find((p) => p.id === cfgMachineSelect.value);
+  if (found) populateMachineForm(found);
+});
+
+document.getElementById('cfg-machine-new')!.addEventListener('click', () => {
+  populateMachineForm(null);
+  document.getElementById('cfg-machine-msg')!.textContent = 'Enter details for new machine and click Save Machine.';
+});
+
+document.getElementById('cfg-machine-save')!.addEventListener('click', async () => {
+  const name = (document.getElementById('cfg-m-name') as HTMLInputElement).value.trim();
+  if (!name) {
+    document.getElementById('cfg-machine-msg')!.textContent = 'Machine name is required.';
+    return;
+  }
+  const id = editingMachineId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `machine-${Date.now()}`;
+  const payload: MachineProfile = {
+    id,
+    name,
+    connectionKind: (document.getElementById('cfg-m-conn') as HTMLSelectElement).value,
+    target: (document.getElementById('cfg-m-target') as HTMLInputElement).value.trim(),
+    baudRate: valNum('cfg-m-baud', 115200),
+    headType: (document.getElementById('cfg-m-head') as HTMLSelectElement).value,
+    axesCount: Math.max(3, Math.min(6, Math.round(valNum('cfg-m-axes', 3)))),
+    safeZ: valNum('cfg-m-safez', 15),
+    maxFeedMmPerMin: valNum('cfg-m-maxfeed', 3000),
+    probePlateThickness: valNum('cfg-m-probe', 12.7),
+    limits: {
+      enabled: (document.getElementById('cfg-m-limits-en') as HTMLInputElement).checked,
+      min: { x: valNum('cfg-m-minx', 0), y: valNum('cfg-m-miny', 0), z: valNum('cfg-m-minz', -100) },
+      max: { x: valNum('cfg-m-maxx', 300), y: valNum('cfg-m-maxy', 300), z: valNum('cfg-m-maxz', 0) },
+    },
+  };
+  try {
+    await postJSON('/api/profiles', payload);
+    await refreshProfiles(id);
+    document.getElementById('cfg-machine-msg')!.textContent = `Saved machine "${name}".`;
+  } catch (err) {
+    document.getElementById('cfg-machine-msg')!.textContent = `Save failed: ${(err as Error).message}`;
+  }
+});
+
+document.getElementById('cfg-machine-del')!.addEventListener('click', async () => {
+  if (!editingMachineId) return;
+  try {
+    const res = await fetch(`/api/profiles/${encodeURIComponent(editingMachineId)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    await refreshProfiles();
+    document.getElementById('cfg-machine-msg')!.textContent = 'Deleted machine profile.';
+  } catch (err) {
+    document.getElementById('cfg-machine-msg')!.textContent = `Delete failed: ${(err as Error).message}`;
+  }
+});
+
+function populateToolForm(t: ToolDefinition | null): void {
+  editingToolId = t?.id ?? '';
+  setVal('cfg-t-name', t?.name ?? '');
+  setVal('cfg-t-type', t?.type ?? 'flat');
+  setVal('cfg-t-num', t?.number ?? 1);
+  setVal('cfg-t-diam', t?.diameterMm ?? 6.35);
+  setVal('cfg-t-flute', t?.fluteLengthMm ?? 20);
+  setVal('cfg-t-angle', t?.angleDeg ?? 0);
+  setVal('cfg-t-flutes', t?.flutes ?? 2);
+  setVal('cfg-t-material', t?.material ?? 'Carbide');
+  setVal('cfg-t-stepdown', t?.stepdownMm ?? 3.0);
+  setVal('cfg-t-stepover', t?.stepoverPct ?? 45);
+  setVal('cfg-t-feed', t?.feedMmPerMin ?? 1500);
+  setVal('cfg-t-plunge', t?.plungeMmPerMin ?? 350);
+  setVal('cfg-t-rpm', t?.spindleRpm ?? 18000);
+  setVal('cfg-t-notes', t?.notes ?? '');
+}
+
+function applyCamTool(t: ToolDefinition): void {
+  setVal('cam-stepdown', t.stepdownMm);
+  setVal('cam-feed', t.feedMmPerMin);
+  setVal('cam-plunge', t.plungeMmPerMin);
+}
+
+function renderToolSelects(selectId?: string): void {
+  const filter = cfgToolFilter.value;
+  const filtered = filter === 'all' ? loadedTools : loadedTools.filter((t) => t.type === filter);
+  cfgToolSelect.innerHTML = filtered
+    .map((t) => `<option value="${t.id}">T${t.number}: ${t.name}</option>`)
+    .join('');
+
+  const allOpts = loadedTools
+    .map((t) => `<option value="${t.id}">T${t.number}: ${t.name} (${t.diameterMm}mm)</option>`)
+    .join('');
+  const prevCam = camToolSelect.value;
+  camToolSelect.innerHTML = allOpts;
+  if (prevCam && loadedTools.some((t) => t.id === prevCam)) {
+    camToolSelect.value = prevCam;
+  } else if (loadedTools.length > 0) {
+    camToolSelect.value = loadedTools[0].id;
+    applyCamTool(loadedTools[0]);
+  }
+
+  const prevRaster = rasterToolSelect.value;
+  rasterToolSelect.innerHTML = allOpts;
+  if (prevRaster && loadedTools.some((t) => t.id === prevRaster)) {
+    rasterToolSelect.value = prevRaster;
+  } else {
+    const ball = loadedTools.find((t) => t.type === 'ball') || loadedTools[0];
+    if (ball) rasterToolSelect.value = ball.id;
+  }
+
+  const targetId = selectId && filtered.some((t) => t.id === selectId)
+    ? selectId
+    : filtered[0]?.id;
+  if (targetId) {
+    cfgToolSelect.value = targetId;
+    populateToolForm(filtered.find((t) => t.id === targetId)!);
+  } else {
+    populateToolForm(null);
+  }
+}
+
+async function refreshTools(selectId?: string): Promise<void> {
+  const res = await fetch('/api/tools');
+  const d = await res.json();
+  loadedTools = d.tools || [];
+  renderToolSelects(selectId);
+}
+
+cfgToolFilter.addEventListener('change', () => renderToolSelects());
+cfgToolSelect.addEventListener('change', () => {
+  const found = loadedTools.find((t) => t.id === cfgToolSelect.value);
+  if (found) populateToolForm(found);
+});
+camToolSelect.addEventListener('change', () => {
+  const found = loadedTools.find((t) => t.id === camToolSelect.value);
+  if (found) applyCamTool(found);
+});
+
+document.getElementById('cfg-tool-new')!.addEventListener('click', () => {
+  populateToolForm(null);
+  document.getElementById('cfg-tool-msg')!.textContent = 'Enter details for new tool and click Save Tool.';
+});
+
+document.getElementById('cfg-tool-save')!.addEventListener('click', async () => {
+  const name = (document.getElementById('cfg-t-name') as HTMLInputElement).value.trim();
+  if (!name) {
+    document.getElementById('cfg-tool-msg')!.textContent = 'Tool name is required.';
+    return;
+  }
+  const id = editingToolId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `tool-${Date.now()}`;
+  const payload: ToolDefinition = {
+    id,
+    name,
+    type: (document.getElementById('cfg-t-type') as HTMLSelectElement).value,
+    number: Math.max(1, Math.round(valNum('cfg-t-num', 1))),
+    diameterMm: valNum('cfg-t-diam', 6.35),
+    fluteLengthMm: valNum('cfg-t-flute', 20),
+    angleDeg: valNum('cfg-t-angle', 0),
+    flutes: Math.max(1, Math.round(valNum('cfg-t-flutes', 2))),
+    material: (document.getElementById('cfg-t-material') as HTMLInputElement).value.trim(),
+    stepdownMm: valNum('cfg-t-stepdown', 3),
+    stepoverPct: valNum('cfg-t-stepover', 45),
+    feedMmPerMin: valNum('cfg-t-feed', 1200),
+    plungeMmPerMin: valNum('cfg-t-plunge', 300),
+    spindleRpm: valNum('cfg-t-rpm', 18000),
+    notes: (document.getElementById('cfg-t-notes') as HTMLInputElement).value.trim(),
+  };
+  try {
+    await postJSON('/api/tools', payload);
+    await refreshTools(id);
+    document.getElementById('cfg-tool-msg')!.textContent = `Saved tool "${name}".`;
+  } catch (err) {
+    document.getElementById('cfg-tool-msg')!.textContent = `Save failed: ${(err as Error).message}`;
+  }
+});
+
+document.getElementById('cfg-tool-del')!.addEventListener('click', async () => {
+  if (!editingToolId) return;
+  try {
+    const res = await fetch(`/api/tools/${encodeURIComponent(editingToolId)}`, { method: 'DELETE' });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    await refreshTools();
+    document.getElementById('cfg-tool-msg')!.textContent = 'Deleted tool.';
+  } catch (err) {
+    document.getElementById('cfg-tool-msg')!.textContent = `Delete failed: ${(err as Error).message}`;
+  }
+});
+
+refreshProfiles().catch(() => {});
+refreshTools().catch(() => {});
 
 const themeBtn = document.getElementById('btn-theme') as HTMLButtonElement;
 let currentTheme: 'dark' | 'light' = 'dark';
@@ -521,6 +1138,48 @@ document.getElementById('chk-rapids')!.addEventListener('change', (ev) => {
 });
 
 let rasterBase64 = '';
+let currentSourcePath = '';
+
+async function importVectorContent(format: 'svg' | 'dxf', content: string, label: string): Promise<void> {
+  rasterBase64 = '';
+  setDesignFileKind('vector');
+  document.getElementById('sim-summary')!.textContent = 'Imported — click Generate Toolpath';
+  try {
+    const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
+    importedShapes = doc.shapes || [];
+    importedDocWidth = Math.max(120, Math.ceil((doc.widthMm || 100) + 20));
+    importedDocHeight = Math.max(120, Math.ceil((doc.heightMm || 100) + 20));
+    renderLayerCheckboxes(importedShapes);
+    log(`Imported ${importedShapes.length} shapes from ${label} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
+    if (Array.isArray(doc.warnings)) {
+      for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
+      document.getElementById('bounds-badge')!.textContent =
+        doc.warnings.length > 0 ? `⚠ ${doc.warnings[0]}` : 'Import OK';
+    }
+  } catch (err) {
+    log(`Import error: ${(err as Error).message}`);
+  }
+}
+
+document.getElementById('btn-reload-source')!.addEventListener('click', async () => {
+  if (!inspectedSourceData) return;
+  currentSourcePath = inspectedSourceData.sourcePath || inspectedSourceData.fileName;
+  viewport.clear();
+  if (inspectedSourceData.format === 'svg' || inspectedSourceData.format === 'dxf') {
+    await importVectorContent(
+      inspectedSourceData.format as 'svg' | 'dxf',
+      inspectedSourceData.content || '',
+      inspectedSourceData.fileName
+    );
+  } else if (inspectedSourceData.format === 'raster') {
+    importedShapes = [];
+    rasterBase64 = inspectedSourceData.imageBase64 || '';
+    setDesignFileKind('raster');
+    document.getElementById('sim-summary')!.textContent = 'Loaded image — click Generate Relief';
+    log(`Reloaded raster source: ${inspectedSourceData.fileName}`);
+  }
+  setMode('design');
+});
 
 function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
   document.getElementById('design-hint')!.style.display = kind === 'none' ? 'block' : 'none';
@@ -542,34 +1201,19 @@ function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
 document.getElementById('design-file')!.addEventListener('change', async (ev) => {
   const file = (ev.target as HTMLInputElement).files?.[0];
   if (!file) {
+    currentSourcePath = '';
     setDesignFileKind('none');
     return;
   }
+  currentSourcePath = (file as File & { path?: string }).path || file.name;
   const lower = file.name.toLowerCase();
   viewport.clear();
   (document.getElementById('gcode-input') as HTMLTextAreaElement).value = '';
 
   if (lower.endsWith('.svg') || lower.endsWith('.dxf')) {
-    rasterBase64 = '';
-    setDesignFileKind('vector');
-    document.getElementById('sim-summary')!.textContent = 'Imported — click Generate Toolpath';
     const content = await file.text();
     const format = lower.endsWith('.dxf') ? 'dxf' : 'svg';
-    try {
-      const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
-      importedShapes = doc.shapes || [];
-      importedDocWidth = Math.max(120, Math.ceil((doc.widthMm || 100) + 20));
-      importedDocHeight = Math.max(120, Math.ceil((doc.heightMm || 100) + 20));
-      renderLayerCheckboxes(importedShapes);
-      log(`Imported ${importedShapes.length} shapes from ${file.name} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
-      if (Array.isArray(doc.warnings)) {
-        for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
-        document.getElementById('bounds-badge')!.textContent =
-          doc.warnings.length > 0 ? `⚠ ${doc.warnings[0]}` : 'Import OK';
-      }
-    } catch (err) {
-      log(`Import error: ${(err as Error).message}`);
-    }
+    await importVectorContent(format, content, file.name);
     return;
   }
 
@@ -609,7 +1253,8 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
   }
   const opVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
   const depth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
-  const diam = parseFloat((document.getElementById('cam-diam') as HTMLInputElement).value) || 6;
+  const selectedTool = loadedTools.find((t) => t.id === camToolSelect.value);
+  const diam = selectedTool?.diameterMm ?? 6.35;
   const feed = parseFloat((document.getElementById('cam-feed') as HTMLInputElement).value) || 800;
   const plunge = parseFloat((document.getElementById('cam-plunge') as HTMLInputElement).value) || 200;
   const stepdown = parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(depth, 3);
@@ -622,10 +1267,13 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
   const profileSide =
     opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
 
+  const safeZ = activeProfile?.safeZ ?? 10;
+
   try {
     const res = await postJSON('/api/cam/generate', {
+      sourcePath: currentSourcePath,
       job: {
-        safeZ: 10,
+        safeZ,
         shapes: selectedShapes,
         operations: [{
           kind,
@@ -635,9 +1283,17 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
           rampLengthMm,
           tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
           tool: {
-            number: 1, name: `${diam}mm Flat`, type: 'flat',
-            diameterMm: diam, stepdownMm: stepdown, stepoverPct: 50,
-            feedMmPerMin: feed, plungeMmPerMin: plunge, spindleRpm: 14000,
+            number: selectedTool?.number ?? 1,
+            name: selectedTool?.name ?? `${diam}mm`,
+            type: selectedTool?.type ?? 'flat',
+            diameterMm: diam,
+            fluteLengthMm: selectedTool?.fluteLengthMm ?? 20,
+            angleDeg: selectedTool?.angleDeg ?? 0,
+            stepdownMm: stepdown,
+            stepoverPct: selectedTool?.stepoverPct ?? 50,
+            feedMmPerMin: feed,
+            plungeMmPerMin: plunge,
+            spindleRpm: selectedTool?.spindleRpm ?? 14000,
           },
         }],
       },
@@ -670,16 +1326,27 @@ document.getElementById('btn-raster-gen')!.addEventListener('click', async () =>
   const maxDepthMm = parseFloat((document.getElementById('raster-depth') as HTMLInputElement).value) || 6;
   const invert = (document.getElementById('raster-invert') as HTMLInputElement).checked;
 
+  const finishTool = loadedTools.find((t) => t.id === rasterToolSelect.value);
+  const safeZ = activeProfile?.safeZ ?? 10;
+  const finishDiam = finishTool?.diameterMm ?? 3.0;
+  const stepoverMm = Math.max(0.2, finishDiam * ((finishTool?.stepoverPct ?? 15) / 100));
+
   try {
     const res = await postJSON('/api/cam/raster', {
+      sourcePath: currentSourcePath,
       imageBase64: rasterBase64,
       options: { widthMm, heightMm: widthMm, invert, smoothRadius: 1 },
       job: {
-        safeZ: 10,
+        safeZ,
         maxDepthMm,
         skinAllowanceMm: 0.5,
         finishTool: {
-          number: 1, diameterMm: 3.0, stepoverMm: 1.5, feedMmPerMin: 900, plungeMmPerMin: 250, spindleRpm: 16000,
+          number: finishTool?.number ?? 1,
+          diameterMm: finishDiam,
+          stepoverMm,
+          feedMmPerMin: finishTool?.feedMmPerMin ?? 900,
+          plungeMmPerMin: finishTool?.plungeMmPerMin ?? 250,
+          spindleRpm: finishTool?.spindleRpm ?? 16000,
         },
       },
     });

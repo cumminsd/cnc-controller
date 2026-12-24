@@ -66,6 +66,16 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .safety { display: flex; gap: 8px; align-items: center; }
 .run-safety { display: flex; gap: 6px; align-items: center; }
 .run-safety .btn { flex: 1; padding: 8px 6px; font-size: 12px; min-height: 44px; }
+.tape-bar { display: flex; gap: 6px; align-items: center; flex: 1; justify-content: center; }
+.btn-tape {
+  min-height: 44px; padding: 8px 16px; display: inline-flex; align-items: center; justify-content: center;
+  background: #334155; border-color: #475569; color: #ffffff;
+}
+.btn-tape.btn-resume { background: #16a34a; border-color: #22c55e; }
+.btn-tape.btn-hold { background: #d97706; border-color: #f59e0b; }
+.btn-tape.btn-stop { background: #dc2626; border-color: #ef4444; }
+.btn-tape.active { background: var(--accent); border-color: var(--accent-border); }
+.btn-tape svg { width: 22px; height: 22px; display: block; fill: currentColor; pointer-events: none; }
 .btn {
   border: 1px solid var(--border-strong); background: var(--bg-btn); color: var(--text-primary);
   padding: 10px 16px; border-radius: 8px; font-weight: 700; cursor: pointer; min-height: 48px;
@@ -90,6 +100,12 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .workspace[data-mode="sim"] .panel-left {
   display: none;
 }
+.workspace[data-mode="config"] {
+  grid-template-columns: 1fr 1fr;
+}
+.cfg-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.cfg-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
+.cfg-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
 .hidden-in-mode {
   display: none !important;
 }

@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
 	"github.com/cumminsd/cnc-controller/internal/server"
+	"github.com/cumminsd/cnc-controller/internal/tool"
 )
 
 func newTestServer(t *testing.T) *server.Server {
@@ -157,5 +161,70 @@ func TestCAMImportAndGenerateEndpoints(t *testing.T) {
 	srv.Handler().ServeHTTP(recGen, reqGen)
 	if recGen.Code != http.StatusOK {
 		t.Fatalf("POST /api/cam/generate status = %d, body=%s", recGen.Code, recGen.Body.String())
+	}
+}
+
+func TestToolsEndpoints(t *testing.T) {
+	assets := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<h1>ok</h1>")}}
+	tools, err := tool.NewFileStore(filepath.Join(t.TempDir(), "tools.json"))
+	if err != nil {
+		t.Fatalf("tool.NewFileStore() error = %v", err)
+	}
+	srv, err := server.New(server.Config{
+		Addr:    "127.0.0.1:0",
+		Version: "0.1.0-dev",
+		Assets:  assets,
+		Tools:   tools,
+	})
+	if err != nil {
+		t.Fatalf("server.New() error = %v", err)
+	}
+
+	reqList := httptest.NewRequest(http.MethodGet, "/api/tools", nil)
+	recList := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK {
+		t.Fatalf("GET /api/tools status = %d", recList.Code)
+	}
+
+	savePayload := `{"id":"test-endmill","number":90,"name":"Test 4mm","type":"flat","diameterMm":4,"stepdownMm":2,"stepoverPct":45,"feedMmPerMin":900,"plungeMmPerMin":250,"spindleRpm":16000}`
+	reqSave := httptest.NewRequest(http.MethodPost, "/api/tools", bytes.NewBufferString(savePayload))
+	recSave := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recSave, reqSave)
+	if recSave.Code != http.StatusOK {
+		t.Fatalf("POST /api/tools status = %d, body=%s", recSave.Code, recSave.Body.String())
+	}
+
+	reqDel := httptest.NewRequest(http.MethodDelete, "/api/tools/test-endmill", nil)
+	recDel := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDel, reqDel)
+	if recDel.Code != http.StatusOK {
+		t.Fatalf("DELETE /api/tools/test-endmill status = %d, body=%s", recDel.Code, recDel.Body.String())
+	}
+}
+
+func TestInspectGCodeSourceReload(t *testing.T) {
+	srv := newTestServer(t)
+	srcPath := filepath.Join(t.TempDir(), "sign.svg")
+	svgBody := `<svg width="40mm" height="40mm"><rect x="5" y="5" width="30" height="30"/></svg>`
+	if err := os.WriteFile(srcPath, []byte(svgBody), 0o644); err != nil {
+		t.Fatalf("write svg: %v", err)
+	}
+
+	payload, _ := json.Marshal(map[string]string{
+		"gcode": "(cnc-controller:generator=cnc-controller 0.1.1-dev)\n(cnc-controller:source=" + srcPath + ")\nG21 G90\nG0 X10 Y10\n",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/gcode/inspect", bytes.NewReader(payload))
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/gcode/inspect status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+		t.Fatalf("decode inspect: %v", err)
+	}
+	if out["sourceExists"] != true || out["format"] != "svg" || !strings.Contains(out["content"].(string), "<rect") {
+		t.Fatalf("unexpected inspect response: %+v", out)
 	}
 }

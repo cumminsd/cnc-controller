@@ -34,9 +34,10 @@ type Point3D struct {
 
 // Polyline represents one G-code segment's rendered path.
 type Polyline struct {
-	LineNumber int       `json:"lineNumber"`
-	Kind       MoveKind  `json:"kind"`
-	Points     []Point3D `json:"points"`
+	LineNumber  int       `json:"lineNumber"`
+	Kind        MoveKind  `json:"kind"`
+	DurationSec float64   `json:"durationSec"`
+	Points      []Point3D `json:"points"`
 }
 
 // GougeWarning flags a segment cutting deeper than the stock thickness.
@@ -120,9 +121,10 @@ func Simulate(prog gcode.Program, stock Stock, toolRadiusMM float64) (*Result, e
 		}
 
 		poly := Polyline{
-			LineNumber: seg.LineNumber,
-			Kind:       kind,
-			Points:     make([]Point3D, len(pts)),
+			LineNumber:  seg.LineNumber,
+			Kind:        kind,
+			DurationSec: seg.DurationSec,
+			Points:      make([]Point3D, len(pts)),
 		}
 		for i, p := range pts {
 			poly.Points[i] = Point3D{X: float32(p.X), Y: float32(p.Y), Z: float32(p.Z)}

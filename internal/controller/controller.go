@@ -23,15 +23,18 @@ const (
 	EventAlarm      EventType = "alarm"
 	EventError      EventType = "error"
 	EventConsole    EventType = "console"
+	EventProgress   EventType = "progress"
 )
 
 // Event represents a state change, alarm, or tool-change prompt.
 type Event struct {
-	Type       EventType     `json:"type"`
-	State      machine.State `json:"state,omitempty"`
-	ToolNumber int           `json:"toolNumber,omitempty"`
-	Code       int           `json:"code,omitempty"`
-	Message    string        `json:"message,omitempty"`
+	Type        EventType     `json:"type"`
+	State       machine.State `json:"state,omitempty"`
+	ToolNumber  int           `json:"toolNumber,omitempty"`
+	Code        int           `json:"code,omitempty"`
+	Message     string        `json:"message,omitempty"`
+	CurrentLine int           `json:"currentLine,omitempty"`
+	TotalLines  int           `json:"totalLines,omitempty"`
 }
 
 // Controller manages GRBL/grblHAL communication, streaming, and machine state.
@@ -247,6 +250,7 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 
 	var inFlight []int
 	buffered := 0
+	totalLines := len(lines)
 
 	drainOne := func() error {
 		select {
@@ -261,8 +265,9 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 		}
 	}
 
-	for _, raw := range lines {
-		line := strings.TrimSpace(raw)
+	for idx, raw := range lines {
+		lineNum := idx + 1
+		line := stripStreamComments(raw)
 		if line == "" || line == "%" {
 			continue
 		}
@@ -314,6 +319,10 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 		}
 		inFlight = append(inFlight, len(payload))
 		buffered += len(payload)
+
+		if lineNum == totalLines || lineNum%10 == 0 {
+			c.emit(Event{Type: EventProgress, CurrentLine: lineNum, TotalLines: totalLines})
+		}
 	}
 
 	for len(inFlight) > 0 {
@@ -321,5 +330,29 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 			return err
 		}
 	}
+	c.emit(Event{Type: EventProgress, CurrentLine: totalLines, TotalLines: totalLines})
 	return nil
+}
+
+func stripStreamComments(raw string) string {
+	var b strings.Builder
+	inParen := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if !inParen && ch == ';' {
+			break
+		}
+		if ch == '(' {
+			inParen = true
+			continue
+		}
+		if ch == ')' {
+			inParen = false
+			continue
+		}
+		if !inParen {
+			b.WriteByte(ch)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }

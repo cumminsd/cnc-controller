@@ -14,6 +14,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/server"
+	"github.com/cumminsd/cnc-controller/internal/tool"
 	"github.com/cumminsd/cnc-controller/internal/updater"
 	"github.com/cumminsd/cnc-controller/internal/version"
 	"github.com/wailsapp/wails/v3/pkg/application"
@@ -53,6 +54,15 @@ func main() {
 		log.Fatalf("failed to initialize machine profile store: %v", err)
 	}
 
+	toolsPath, err := config.UserConfigPath("tools.json")
+	if err != nil {
+		log.Fatalf("failed to resolve tools path: %v", err)
+	}
+	toolsStore, err := tool.NewFileStore(toolsPath)
+	if err != nil {
+		log.Fatalf("failed to initialize tool library store: %v", err)
+	}
+
 	var srv *server.Server
 	exePath, _ := os.Executable()
 	up, err := updater.New(updater.Config{
@@ -74,6 +84,7 @@ func main() {
 		Assets:     assets,
 		Settings:   settingsStore,
 		Profiles:   profiles,
+		Tools:      toolsStore,
 		Updater:    up,
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,

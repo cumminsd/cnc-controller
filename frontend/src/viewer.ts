@@ -10,7 +10,19 @@ export interface SimPoint {
 export interface SimPolyline {
   lineNumber: number;
   kind: 'rapid' | 'plunge' | 'cut';
+  durationSec?: number;
   points: SimPoint[];
+}
+
+interface TimelineSeg {
+  ax: number;
+  ay: number;
+  az: number;
+  bx: number;
+  by: number;
+  bz: number;
+  startSec: number;
+  endSec: number;
 }
 
 export interface SimResult {
@@ -36,11 +48,32 @@ export class Viewport3D {
   private stockGroup = new THREE.Group();
   private rapidGroup = new THREE.Group();
   private pathGroup = new THREE.Group();
+  private doneGroup = new THREE.Group();
   private spindleMesh: THREE.Mesh;
 
   private rapidMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
   private plungeMat = new THREE.LineBasicMaterial({ color: 0xf97316 });
   private cutMat = new THREE.LineBasicMaterial({ color: 0x22c55e });
+  private doneMat = new THREE.LineBasicMaterial({ color: 0x64748b });
+  private lastSim: SimResult | null = null;
+  private currentDoneLine = 0;
+
+  private timeline: TimelineSeg[] = [];
+  private timelineTotalSec = 0;
+  private isPlaying = false;
+  private simElapsedSec = 0;
+  private speedMultiplier = 1;
+  private direction: 1 | -1 = 1;
+  private fastForwardActive = false;
+  private lastFrameMs = 0;
+  private segCursor = 0;
+  public onPlaybackProgress?: (
+    elapsedSec: number,
+    totalSec: number,
+    playing: boolean,
+    direction: 1 | -1,
+    fastForward: boolean
+  ) => void;
 
   constructor(private container: HTMLElement) {
     this.scene = new THREE.Scene();
@@ -78,7 +111,7 @@ export class Viewport3D {
       cone,
       new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3 })
     );
-    this.scene.add(this.stockGroup, this.rapidGroup, this.pathGroup, this.spindleMesh);
+    this.scene.add(this.stockGroup, this.rapidGroup, this.pathGroup, this.doneGroup, this.spindleMesh);
 
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(container);
@@ -94,11 +127,156 @@ export class Viewport3D {
     this.renderer.setSize(w, h);
   }
 
+  private emitProgress(): void {
+    this.onPlaybackProgress?.(
+      this.simElapsedSec,
+      this.timelineTotalSec,
+      this.isPlaying,
+      this.direction,
+      this.fastForwardActive
+    );
+  }
+
+  private updateSpindleAtElapsed(): void {
+    if (this.timeline.length === 0) return;
+    while (
+      this.segCursor + 1 < this.timeline.length &&
+      this.timeline[this.segCursor].endSec <= this.simElapsedSec
+    ) {
+      this.segCursor++;
+    }
+    while (
+      this.segCursor > 0 &&
+      this.timeline[this.segCursor].startSec > this.simElapsedSec
+    ) {
+      this.segCursor--;
+    }
+    const seg = this.timeline[this.segCursor];
+    const span = seg.endSec - seg.startSec;
+    const t = span > 1e-9 ? Math.max(0, Math.min(1, (this.simElapsedSec - seg.startSec) / span)) : 1;
+    this.spindleMesh.position.set(
+      seg.ax + (seg.bx - seg.ax) * t,
+      seg.ay + (seg.by - seg.ay) * t,
+      seg.az + (seg.bz - seg.az) * t
+    );
+  }
+
   private animate = (): void => {
     requestAnimationFrame(this.animate);
+    if (this.isPlaying && this.timeline.length > 0) {
+      const now = performance.now();
+      const dtSec = this.lastFrameMs > 0 ? Math.min(0.1, (now - this.lastFrameMs) / 1000) : 0;
+      this.lastFrameMs = now;
+      const effSpeed = this.speedMultiplier * (this.fastForwardActive ? 2.0 : 1.0);
+      this.simElapsedSec += dtSec * effSpeed * this.direction;
+
+      if (this.direction > 0 && this.simElapsedSec >= this.timelineTotalSec) {
+        this.simElapsedSec = this.timelineTotalSec;
+        const last = this.timeline[this.timeline.length - 1];
+        this.spindleMesh.position.set(last.bx, last.by, last.bz);
+        this.isPlaying = false;
+        this.emitProgress();
+      } else if (this.direction < 0 && this.simElapsedSec <= 0) {
+        this.simElapsedSec = 0;
+        const first = this.timeline[0];
+        this.spindleMesh.position.set(first.ax, first.ay, first.az);
+        this.isPlaying = false;
+        this.direction = 1;
+        this.emitProgress();
+      } else {
+        this.updateSpindleAtElapsed();
+        this.emitProgress();
+      }
+    }
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   };
+
+  setPlaybackSpeed(speedPct: number): void {
+    this.speedMultiplier = Math.max(0.05, speedPct / 100);
+  }
+
+  startPlayback(speedPct = 100): void {
+    this.setPlaybackSpeed(speedPct);
+    if (this.timeline.length === 0) {
+      this.isPlaying = false;
+      return;
+    }
+    this.direction = 1;
+    this.simElapsedSec = 0;
+    this.segCursor = 0;
+    this.lastFrameMs = performance.now();
+    this.isPlaying = true;
+    const first = this.timeline[0];
+    this.spindleMesh.position.set(first.ax, first.ay, first.az);
+    this.emitProgress();
+  }
+
+  pausePlayback(): void {
+    if (!this.isPlaying) return;
+    this.isPlaying = false;
+    this.emitProgress();
+  }
+
+  resumePlayback(speedPct?: number): void {
+    if (speedPct !== undefined) this.setPlaybackSpeed(speedPct);
+    if (this.timeline.length === 0) return;
+    if (this.direction > 0 && this.simElapsedSec >= this.timelineTotalSec) {
+      this.startPlayback(speedPct ?? this.speedMultiplier * 100);
+      return;
+    }
+    this.lastFrameMs = performance.now();
+    this.isPlaying = true;
+    this.emitProgress();
+  }
+
+  toggleReverse(speedPct?: number): void {
+    if (speedPct !== undefined) this.setPlaybackSpeed(speedPct);
+    if (this.timeline.length === 0) return;
+    this.direction = this.direction === 1 ? -1 : 1;
+    if (this.direction === -1 && this.simElapsedSec <= 0) {
+      this.simElapsedSec = this.timelineTotalSec;
+    }
+    if (!this.isPlaying) {
+      this.lastFrameMs = performance.now();
+      this.isPlaying = true;
+    }
+    this.emitProgress();
+  }
+
+  toggleFastForward(): void {
+    this.fastForwardActive = !this.fastForwardActive;
+    this.emitProgress();
+  }
+
+  getTotalDurationSec(): number {
+    return this.timelineTotalSec;
+  }
+
+  hasTimeline(): boolean {
+    return this.timeline.length > 0;
+  }
+
+  getElapsedSec(): number {
+    return this.simElapsedSec;
+  }
+
+  stopPlayback(): void {
+    this.isPlaying = false;
+    this.direction = 1;
+    this.fastForwardActive = false;
+    this.simElapsedSec = 0;
+    this.segCursor = 0;
+    if (this.timeline.length > 0) {
+      const first = this.timeline[0];
+      this.spindleMesh.position.set(first.ax, first.ay, first.az);
+    }
+    this.emitProgress();
+  }
+
+  isPlaybackActive(): boolean {
+    return this.isPlaying;
+  }
 
   setSpindlePosition(x: number, y: number, z: number): void {
     this.spindleMesh.position.set(x, y, z);
@@ -134,13 +312,58 @@ export class Viewport3D {
   }
 
   clear(): void {
+    this.stopPlayback();
+    this.timeline = [];
+    this.timelineTotalSec = 0;
+    this.lastSim = null;
+    this.currentDoneLine = 0;
     this.disposeGroup(this.stockGroup, true);
     this.disposeGroup(this.rapidGroup, false);
     this.disposeGroup(this.pathGroup, false);
+    this.disposeGroup(this.doneGroup, false);
+  }
+
+  private addBatch(verts: number[], mat: THREE.LineBasicMaterial, target: THREE.Group): void {
+    if (verts.length === 0) return;
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    target.add(new THREE.LineSegments(geo, mat));
+  }
+
+  setStreamProgress(currentLine: number): void {
+    if (!this.lastSim || currentLine === this.currentDoneLine) return;
+    this.currentDoneLine = currentLine;
+    this.disposeGroup(this.pathGroup, false);
+    this.disposeGroup(this.doneGroup, false);
+
+    const doneVerts: number[] = [];
+    const plungeVerts: number[] = [];
+    const cutVerts: number[] = [];
+
+    for (const poly of this.lastSim.toolpaths) {
+      const pts = poly.points;
+      if (pts.length < 2 || poly.kind === 'rapid') continue;
+      const dst =
+        currentLine > 0 && poly.lineNumber <= currentLine
+          ? doneVerts
+          : poly.kind === 'plunge'
+            ? plungeVerts
+            : cutVerts;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        dst.push(a.x, a.y, a.z, b.x, b.y, b.z);
+      }
+    }
+
+    this.addBatch(doneVerts, this.doneMat, this.doneGroup);
+    this.addBatch(plungeVerts, this.plungeMat, this.pathGroup);
+    this.addBatch(cutVerts, this.cutMat, this.pathGroup);
   }
 
   renderSimulation(sim: SimResult): void {
     this.clear();
+    this.lastSim = sim;
 
     const { cols, rows, heights, stock } = sim;
     if (cols > 1 && rows > 1 && heights.length === cols * rows) {
@@ -178,28 +401,41 @@ export class Viewport3D {
     const rapidVerts: number[] = [];
     const plungeVerts: number[] = [];
     const cutVerts: number[] = [];
+    let tCursor = 0;
 
     for (const poly of sim.toolpaths) {
       const pts = poly.points;
       if (pts.length < 2) continue;
       const dst = poly.kind === 'rapid' ? rapidVerts : poly.kind === 'plunge' ? plungeVerts : cutVerts;
+      let totalLen = 0;
+      const segLens: number[] = [];
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i];
         const b = pts[i + 1];
         dst.push(a.x, a.y, a.z, b.x, b.y, b.z);
+        const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+        segLens.push(len);
+        totalLen += len;
+      }
+      const polyDur = Math.max(0.001, poly.durationSec ?? 0);
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const a = pts[i];
+        const b = pts[i + 1];
+        const segDur = totalLen > 1e-9 ? polyDur * (segLens[i] / totalLen) : polyDur / (pts.length - 1);
+        this.timeline.push({
+          ax: a.x, ay: a.y, az: a.z,
+          bx: b.x, by: b.y, bz: b.z,
+          startSec: tCursor,
+          endSec: tCursor + segDur,
+        });
+        tCursor += segDur;
       }
     }
+    this.timelineTotalSec = tCursor;
 
-    const addBatch = (verts: number[], mat: THREE.LineBasicMaterial, target: THREE.Group) => {
-      if (verts.length === 0) return;
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-      target.add(new THREE.LineSegments(geo, mat));
-    };
-
-    addBatch(rapidVerts, this.rapidMat, this.rapidGroup);
-    addBatch(plungeVerts, this.plungeMat, this.pathGroup);
-    addBatch(cutVerts, this.cutMat, this.pathGroup);
+    this.addBatch(rapidVerts, this.rapidMat, this.rapidGroup);
+    this.addBatch(plungeVerts, this.plungeMat, this.pathGroup);
+    this.addBatch(cutVerts, this.cutMat, this.pathGroup);
 
     this.controls.target.set(stock.widthX / 2, stock.depthY / 2, 0);
     this.controls.update();
