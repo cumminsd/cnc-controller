@@ -208,6 +208,11 @@ func (c *Controller) handleLine(line string) {
 			c.state.FeedRate = rep.FeedRate
 			c.state.SpindleRPM = rep.SpindleRPM
 			c.state.Pins = rep.Pins
+			if rep.HasOv {
+				c.state.FeedOv = rep.FeedOv
+				c.state.RapidOv = rep.RapidOv
+				c.state.SpindleOv = rep.SpindleOv
+			}
 			st := c.state
 			c.mu.Unlock()
 			c.emit(Event{Type: EventStatus, State: st})

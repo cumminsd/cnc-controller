@@ -70,8 +70,9 @@ type Operation struct {
 	TargetDepthMM  float64          `json:"targetDepthMm"`
 	StockToLeaveMM float64          `json:"stockToLeaveMm,omitempty"`
 	Tabs           TabConfig        `json:"tabs,omitempty"`
-	RampLengthMM   float64          `json:"rampLengthMm,omitempty"`
-	Climb          bool             `json:"climb,omitempty"`
+	RampLengthMM    float64          `json:"rampLengthMm,omitempty"`
+	Climb           bool             `json:"climb,omitempty"`
+	RestRoughDiamMM float64          `json:"restRoughDiamMm,omitempty"`
 }
 
 // Job combines imported shapes, clearance height, and ordered operations.

@@ -20,6 +20,7 @@ app.innerHTML = `
       <button class="tab-btn active" data-mode="design">Design / CAM</button>
       <button class="tab-btn" data-mode="sim">Simulate</button>
       <button class="tab-btn" data-mode="run">Run / Control</button>
+      <button class="tab-btn" data-mode="tools">Tools / Wizards</button>
       <button class="tab-btn" data-mode="config">Configure</button>
     </div>
     <div class="status-pill">
@@ -56,6 +57,9 @@ app.innerHTML = `
             <option value="profile-inside">Profile (Inside)</option>
             <option value="profile-on">On Path (Engrave / V-Bit)</option>
             <option value="pocket">Pocket</option>
+            <option value="facing">Facing / Surfacing</option>
+            <option value="drill">Drill (Shape Centers)</option>
+            <option value="vcarve">V-Carve</option>
           </select>
           <label class="cfg-field">Target Depth (mm)
             <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
@@ -79,13 +83,134 @@ app.innerHTML = `
         </div>
       </div>
 
-      <div data-modes="run" style="display:flex; flex-direction:column; gap:10px;">
-        <strong>Work Coordinates (G54)</strong>
-        <div class="dro-row"><span class="dro-axis">X</span><span id="dro-x" class="dro-val">0.000</span></div>
-        <div class="dro-row"><span class="dro-axis">Y</span><span id="dro-y" class="dro-val">0.000</span></div>
-        <div class="dro-row"><span class="dro-axis">Z</span><span id="dro-z" class="dro-val">0.000</span></div>
-        <div class="dro-row"><span class="dro-axis">A</span><span id="dro-a" class="dro-val">0.000</span></div>
+      <div data-modes="tools" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto; overflow-x:hidden; min-width:0;">
+        <strong>Shop Wizards</strong>
+        <div class="wiz-tabs">
+          <button class="btn btn-icon wiz-tab active" data-wiz="surfacing">Surfacing</button>
+          <button class="btn btn-icon wiz-tab" data-wiz="calibration">Steps/mm</button>
+          <button class="btn btn-icon wiz-tab" data-wiz="squaring">XY Squaring</button>
+          <button class="btn btn-icon wiz-tab" data-wiz="leveler">Auto-Leveler</button>
+        </div>
+
+        <div id="wiz-pane-surfacing" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Width X (mm) <input id="wiz-surf-w" type="number" step="10" value="300" /></label>
+            <label class="cfg-field">Height Y (mm) <input id="wiz-surf-h" type="number" step="10" value="300" /></label>
+          </div>
+          <label class="cfg-field">Tool <select id="wiz-surf-tool"></select></label>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Depth (mm) <input id="wiz-surf-depth" type="number" step="0.2" value="0.5" /></label>
+            <label class="cfg-field">Stepover (%) <input id="wiz-surf-stepover" type="number" step="5" min="10" max="90" value="60" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Feed (mm/min) <input id="wiz-surf-feed" type="number" step="100" value="1500" /></label>
+            <label class="cfg-field">Spindle RPM <input id="wiz-surf-rpm" type="number" step="500" value="16000" /></label>
+          </div>
+          <button id="btn-wiz-surf-gen" class="btn btn-primary">Generate Facing Pass</button>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-wiz-surf-sim" class="btn" style="flex:1;">→ Simulate</button>
+            <button id="btn-wiz-surf-run" class="btn btn-resume" style="flex:1;">→ Run</button>
+          </div>
+        </div>
+
+        <div id="wiz-pane-calibration" style="display:none; flex-direction:column; gap:8px;">
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Axis
+              <select id="wiz-cal-axis">
+                <option value="X">X ($100)</option>
+                <option value="Y">Y ($101)</option>
+                <option value="Z">Z ($102)</option>
+              </select>
+            </label>
+            <label class="cfg-field">Current Steps/mm <input id="wiz-cal-cur" type="number" step="0.001" value="80.000" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Commanded (mm) <input id="wiz-cal-cmd" type="number" step="10" value="100" /></label>
+            <label class="cfg-field">Measured (mm) <input id="wiz-cal-meas" type="number" step="0.01" value="100" /></label>
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-wiz-cal-read" class="btn" style="flex:1;">Read GRBL</button>
+            <button id="btn-wiz-cal-jog" class="btn btn-primary" style="flex:1;">Jog Commanded</button>
+          </div>
+          <div id="wiz-cal-result" style="font-size:12px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
+            New Steps/mm: <strong>80.000</strong>
+          </div>
+          <button id="btn-wiz-cal-apply" class="btn btn-resume">Write New Steps/mm to GRBL</button>
+        </div>
+
+        <div id="wiz-pane-squaring" style="display:none; flex-direction:column; gap:8px;">
+          <div style="font-size:12px; color:var(--text-muted);">
+            3-4-5 triangle check: mark Origin (0,0), jog +A along X, +B along Y, and measure diagonal C.
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Leg A (X mm) <input id="wiz-sq-a" type="number" step="10" value="300" /></label>
+            <label class="cfg-field">Leg B (Y mm) <input id="wiz-sq-b" type="number" step="10" value="400" /></label>
+          </div>
+          <label class="cfg-field">Measured Diagonal C (mm) <input id="wiz-sq-c" type="number" step="0.1" value="500.0" /></label>
+          <div id="wiz-sq-result" style="font-size:12px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
+            Expected C: 500.00 mm | Error: 0.00 mm (0.000°) — Square!
+          </div>
+        </div>
+
+        <div id="wiz-pane-leveler" style="display:none; flex-direction:column; gap:8px;">
+          <div style="display:flex; justify-content:space-between; align-items:center;">
+            <span style="font-size:12px; color:var(--text-muted);">Grid G38.2 Surface Scan</span>
+            <button id="btn-hm-from-gcode" class="btn btn-icon">From Run G-Code</button>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Min X <input id="hm-minx" type="number" step="5" value="0" /></label>
+            <label class="cfg-field">Max X <input id="hm-maxx" type="number" step="5" value="100" /></label>
+            <label class="cfg-field">Min Y <input id="hm-miny" type="number" step="5" value="0" /></label>
+            <label class="cfg-field">Max Y <input id="hm-maxy" type="number" step="5" value="100" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Cols <input id="hm-cols" type="number" min="2" max="50" value="5" /></label>
+            <label class="cfg-field">Rows <input id="hm-rows" type="number" min="2" max="50" value="5" /></label>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Safe Z <input id="hm-safez" type="number" step="1" value="5" /></label>
+            <label class="cfg-field">Travel <input id="hm-travel" type="number" step="5" value="20" /></label>
+            <label class="cfg-field">Feed <input id="hm-feed" type="number" step="20" value="100" /></label>
+          </div>
+          <button id="btn-hm-scan" class="btn btn-primary">Scan Surface (G38.2)</button>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-hm-load" class="btn" style="flex:1;">Load .xyz</button>
+            <button id="btn-hm-save" class="btn" style="flex:1;">Save .xyz</button>
+            <button id="btn-hm-clear" class="btn" style="flex:1;">Clear</button>
+          </div>
+          <input id="hm-file-input" type="file" accept=".xyz,.txt" style="display:none;" />
+          <button id="btn-hm-apply" class="btn btn-resume">Apply Height-Map to Run G-Code</button>
+          <div id="hm-status" style="font-size:12px; color:var(--text-muted);">No height-map loaded.</div>
+        </div>
+      </div>
+
+      <div data-modes="run" style="display:flex; flex-direction:column; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+          <strong>Work Coordinates</strong>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <select id="wcs-select" style="width:auto; padding:3px 24px 3px 8px; font-size:12px;">
+              <option value="G54">G54</option>
+              <option value="G55">G55</option>
+              <option value="G56">G56</option>
+              <option value="G57">G57</option>
+              <option value="G58">G58</option>
+              <option value="G59">G59</option>
+            </select>
+            <button id="btn-zero-all" class="btn btn-zero" title="Zero X, Y, Z">Zero All</button>
+          </div>
+        </div>
+        <div class="dro-row"><span class="dro-axis">X</span><span id="dro-x" class="dro-val">0.000</span><button class="btn btn-zero" data-zero-axis="X">0</button></div>
+        <div class="dro-row"><span class="dro-axis">Y</span><span id="dro-y" class="dro-val">0.000</span><button class="btn btn-zero" data-zero-axis="Y">0</button></div>
+        <div class="dro-row"><span class="dro-axis">Z</span><span id="dro-z" class="dro-val">0.000</span><button class="btn btn-zero" data-zero-axis="Z">0</button></div>
+        <div class="dro-row"><span class="dro-axis">A</span><span id="dro-a" class="dro-val">0.000</span><button class="btn btn-zero" data-zero-axis="A">0</button></div>
         <button id="btn-go-xy-zero" class="btn btn-primary">Go to XY Zero (Safe Z)</button>
+        <div class="pin-row">
+          <span style="color:var(--text-muted);">Pins:</span>
+          <span id="pin-x" class="pin-badge">X</span>
+          <span id="pin-y" class="pin-badge">Y</span>
+          <span id="pin-z" class="pin-badge">Z</span>
+          <span id="pin-p" class="pin-badge">P</span>
+        </div>
 
         <hr style="border-color:var(--border); width:100%;">
         <strong>Machine</strong>
@@ -119,6 +244,12 @@ app.innerHTML = `
       </div>
       <div id="design-viewport" class="viewport-wrap">
         <div class="viewport-overlay" id="design-bounds-badge">Import a design file</div>
+        <div class="cam-presets">
+          <button class="btn" data-cam-vp="design" data-cam-preset="top">Top</button>
+          <button class="btn" data-cam-vp="design" data-cam-preset="front">Front</button>
+          <button class="btn" data-cam-vp="design" data-cam-preset="left">Left</button>
+          <button class="btn" data-cam-vp="design" data-cam-preset="iso">Iso</button>
+        </div>
       </div>
       <textarea id="design-gcode" rows="4" spellcheck="false" placeholder="Generated G-code will appear here..."></textarea>
       <div class="action-bar">
@@ -156,6 +287,12 @@ app.innerHTML = `
       </div>
       <div id="sim-viewport" class="viewport-wrap">
         <div class="viewport-overlay" id="sim-bounds-badge">No G-code loaded</div>
+        <div class="cam-presets">
+          <button class="btn" data-cam-vp="sim" data-cam-preset="top">Top</button>
+          <button class="btn" data-cam-vp="sim" data-cam-preset="front">Front</button>
+          <button class="btn" data-cam-vp="sim" data-cam-preset="left">Left</button>
+          <button class="btn" data-cam-vp="sim" data-cam-preset="iso">Iso</button>
+        </div>
       </div>
       <textarea id="sim-gcode" rows="4" spellcheck="false">${sampleGcode}</textarea>
       <input id="sim-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
@@ -193,17 +330,47 @@ app.innerHTML = `
       </div>
       <div id="run-viewport" class="viewport-wrap">
         <div class="viewport-overlay" id="run-bounds-badge">No G-code loaded</div>
+        <div class="cam-presets">
+          <button class="btn" data-cam-vp="run" data-cam-preset="top">Top</button>
+          <button class="btn" data-cam-vp="run" data-cam-preset="front">Front</button>
+          <button class="btn" data-cam-vp="run" data-cam-preset="left">Left</button>
+          <button class="btn" data-cam-vp="run" data-cam-preset="iso">Iso</button>
+        </div>
       </div>
       <textarea id="run-gcode" rows="4" spellcheck="false" placeholder="Load a G-code file or send a job from Design / Simulate..."></textarea>
       <input id="run-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
       <div class="action-bar">
-        <button id="btn-load-gcode-run" class="btn">Load G-Code</button>
+        <div class="action-bar-group">
+          <button id="btn-load-gcode-run" class="btn">Load G-Code</button>
+          <button id="btn-trace-outline" class="btn" title="Rapid/trace XY bounding box of loaded G-code">Trace Outline</button>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; width:auto;" title="Optional low-power laser S-value during outline (0 = off)">
+            Laser S <input id="outline-laser" type="number" min="0" max="1000" step="10" value="0" style="width:60px; padding:4px 6px;" />
+          </label>
+        </div>
         <button id="btn-stream" class="btn btn-resume">Run Job</button>
       </div>
     </div>
 
+    <!-- TOOLS / WIZARDS CENTER PANEL -->
+    <div class="panel" data-modes="tools">
+      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <strong>Wizard &amp; Height-Map 3D Preview</strong>
+        <span id="tools-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
+      </div>
+      <div id="tools-viewport" class="viewport-wrap">
+        <div class="viewport-overlay" id="tools-overlay">Tools / Wizards</div>
+        <div class="cam-presets">
+          <button class="btn" data-cam-vp="tools" data-cam-preset="top">Top</button>
+          <button class="btn" data-cam-vp="tools" data-cam-preset="front">Front</button>
+          <button class="btn" data-cam-vp="tools" data-cam-preset="left">Left</button>
+          <button class="btn" data-cam-vp="tools" data-cam-preset="iso">Iso</button>
+        </div>
+      </div>
+      <textarea id="tools-gcode" rows="4" spellcheck="false" readonly placeholder="Generated wizard G-code appears here..."></textarea>
+    </div>
+
     <!-- RIGHT PANEL -->
-    <div class="panel">
+    <div class="panel panel-right">
       <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
         <div id="cam-vector-params" style="display:none; flex-direction:column; gap:10px;">
           <strong>CAM Parameters</strong>
@@ -224,6 +391,12 @@ app.innerHTML = `
           </label>
           <label style="font-size:12px;">Ramp Lead-in Length (mm)
             <input id="cam-ramp" type="number" step="1" min="0" value="0" />
+          </label>
+          <label style="font-size:12px;">Rest Machining Rough Tool (mm, 0 = off)
+            <input id="cam-rest-diam" type="number" step="0.5" min="0" value="0" />
+          </label>
+          <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+            <input id="cam-climb" type="checkbox" style="width:auto;" /> Climb Milling
           </label>
         </div>
         <div id="design-params-hint" style="font-size:12px; color:var(--text-muted);">
@@ -281,9 +454,56 @@ app.innerHTML = `
           <button class="btn step-btn" data-step="10">10 mm</button>
         </div>
         <div style="display:flex; gap:8px;">
-          <button id="btn-probe-z" class="btn" style="flex:1;">Probe Z</button>
+          <button id="btn-probe-z" class="btn" style="flex:1;">Probe…</button>
           <button id="btn-resume-m6" class="btn" style="flex:1;">Resume M6</button>
         </div>
+
+        <hr style="border-color:var(--border); width:100%; margin:2px 0;">
+        <strong>Overrides</strong>
+        <div class="ov-row">
+          <span>Feed</span>
+          <div style="display:flex; gap:4px; align-items:center;">
+            <button class="btn" data-ov="feed-10">-10%</button>
+            <button class="btn" data-ov="feed-reset"><span id="ov-feed" class="ov-val">100%</span></button>
+            <button class="btn" data-ov="feed+10">+10%</button>
+          </div>
+        </div>
+        <div class="ov-row">
+          <span>Rapid</span>
+          <div style="display:flex; gap:4px; align-items:center;">
+            <button class="btn" data-ov="rapid-25">25%</button>
+            <button class="btn" data-ov="rapid-50">50%</button>
+            <button class="btn" data-ov="rapid-100"><span id="ov-rapid" class="ov-val">100%</span></button>
+          </div>
+        </div>
+        <div class="ov-row">
+          <span>Spindle</span>
+          <div style="display:flex; gap:4px; align-items:center;">
+            <button class="btn" data-ov="spindle-10">-10%</button>
+            <button class="btn" data-ov="spindle-reset"><span id="ov-spindle" class="ov-val">100%</span></button>
+            <button class="btn" data-ov="spindle+10">+10%</button>
+          </div>
+        </div>
+
+        <hr style="border-color:var(--border); width:100%; margin:2px 0;">
+        <strong>Spindle &amp; Coolant</strong>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <input id="manual-rpm" type="number" step="500" min="0" value="12000" title="Spindle RPM" style="width:90px;" />
+          <button id="btn-spindle-on" class="btn btn-icon" style="flex:1; justify-content:center;">M3 On</button>
+          <button id="btn-spindle-off" class="btn btn-icon" style="flex:1; justify-content:center;">M5 Off</button>
+        </div>
+        <div style="display:flex; gap:6px;">
+          <button id="btn-coolant-mist" class="btn btn-icon" style="flex:1; justify-content:center;">M7 Mist</button>
+          <button id="btn-coolant-flood" class="btn btn-icon" style="flex:1; justify-content:center;">M8 Flood</button>
+          <button id="btn-coolant-off" class="btn btn-icon" style="flex:1; justify-content:center;">M9 Off</button>
+        </div>
+
+        <hr style="border-color:var(--border); width:100%; margin:2px 0;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong>Macros</strong>
+          <button id="btn-macro-new" class="btn btn-icon">+ Macro</button>
+        </div>
+        <div id="macro-list" class="macro-grid"></div>
       </div>
 
       <div data-modes="config" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
@@ -305,7 +525,131 @@ app.innerHTML = `
       </div>
 
       <strong data-modes="design sim run">Console</strong>
-      <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:140px;"></div>
+      <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:110px;"></div>
+      <div data-modes="run" style="display:flex; gap:6px;">
+        <input id="mdi-input" placeholder="MDI command (e.g. G0 X10 Y10, $X, $H)" spellcheck="false" />
+        <button id="btn-mdi-send" class="btn btn-primary btn-icon">Send</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MACRO EDIT MODAL -->
+  <div id="macro-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(480px,100%);">
+      <div class="modal-header">
+        <strong id="macro-modal-title">New Macro</strong>
+        <button id="macro-modal-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:auto;">
+        <label class="cfg-field">Name <input id="macro-name" placeholder="e.g. Park Back-Right" /></label>
+        <label class="cfg-field">G-Code (supports {work_x}, {work_y}, {work_z}, {mpos_x}, {mpos_y}, {mpos_z})
+          <textarea id="macro-gcode" rows="5" spellcheck="false" placeholder="G90 G0 Z15&#10;G90 G0 X0 Y0"></textarea>
+        </label>
+        <div id="macro-msg" style="font-size:12px; color:var(--text-muted);"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button id="btn-macro-del" class="btn btn-stop">Delete</button>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-macro-cancel" class="btn">Cancel</button>
+          <button id="btn-macro-save" class="btn btn-primary">Save Macro</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- GUIDED M6 TOOL CHANGE MODAL -->
+  <div id="m6-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(480px,100%);">
+      <div class="modal-header">
+        <strong id="m6-modal-title">Tool Change Requested (M6)</strong>
+        <button id="m6-modal-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:auto;">
+        <div id="m6-modal-desc" style="font-size:13px;">Install the requested tool, then choose how to continue:</div>
+        <div class="cfg-grid-2">
+          <label class="cfg-field">Touch Plate (mm) <input id="m6-plate" type="number" step="0.1" value="12.7" /></label>
+          <label class="cfg-field">Resume Spindle RPM <input id="m6-rpm" type="number" step="500" value="14000" /></label>
+        </div>
+        <div id="m6-modal-msg" style="font-size:12px; color:var(--text-muted);"></div>
+      </div>
+      <div class="modal-footer" style="justify-content:space-between;">
+        <button id="btn-m6-abort" class="btn btn-stop">Abort (0x18)</button>
+        <div style="display:flex; gap:8px;">
+          <button id="btn-m6-rezero" class="btn btn-primary">Probe Z &amp; Resume</button>
+          <button id="btn-m6-simple" class="btn btn-resume">Resume Now</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXPANDED PROBE MODAL -->
+  <div id="probe-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(520px,100%);">
+      <div class="modal-header">
+        <div style="display:flex; align-items:center; gap:10px;">
+          <strong>G38.2 Probing</strong>
+          <span id="probe-continuity-pill" class="pin-badge">Probe: Open</span>
+        </div>
+        <button id="probe-modal-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:auto;">
+        <div class="wiz-tabs">
+          <button class="btn btn-icon probe-tab active" data-ptab="z">Z Touch Plate</button>
+          <button class="btn btn-icon probe-tab" data-ptab="corner">XYZ Corner</button>
+          <button class="btn btn-icon probe-tab" data-ptab="bore">Hole / Bore Center</button>
+        </div>
+
+        <div id="probe-pane-z" style="display:flex; flex-direction:column; gap:8px;">
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Plate Z (mm) <input id="prb-z-plate" type="number" step="0.1" value="12.7" /></label>
+            <label class="cfg-field">Max Travel (mm) <input id="prb-z-travel" type="number" step="5" value="30" /></label>
+            <label class="cfg-field">Feed (mm/min) <input id="prb-z-feed" type="number" step="20" value="100" /></label>
+          </div>
+          <button id="btn-run-probe-z" class="btn btn-primary">Run Z Probe</button>
+        </div>
+
+        <div id="probe-pane-corner" style="display:none; flex-direction:column; gap:8px;">
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Corner
+              <select id="prb-c-corner">
+                <option value="BL">Bottom-Left (BL)</option>
+                <option value="TL">Top-Left (TL)</option>
+                <option value="TR">Top-Right (TR)</option>
+                <option value="BR">Bottom-Right (BR)</option>
+              </select>
+            </label>
+            <label class="cfg-field">3D Probe / Bit Diam (mm) <input id="prb-c-diam" type="number" step="0.1" value="6.35" /></label>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Plate XY (mm) <input id="prb-c-platexy" type="number" step="0.1" value="10.0" /></label>
+            <label class="cfg-field">Plate Z (mm) <input id="prb-c-platez" type="number" step="0.1" value="12.7" /></label>
+            <label class="cfg-field">Feed (mm/min) <input id="prb-c-feed" type="number" step="20" value="100" /></label>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Step Over XY (mm) <input id="prb-c-step" type="number" step="1" value="15" /></label>
+            <label class="cfg-field">Drop Z (mm) <input id="prb-c-drop" type="number" step="1" value="5" /></label>
+            <label class="cfg-field">Max Travel (mm) <input id="prb-c-travel" type="number" step="5" value="25" /></label>
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+            <input id="prb-c-incz" type="checkbox" checked style="width:auto;" /> Probe Z first
+          </label>
+          <button id="btn-run-probe-corner" class="btn btn-primary">Run XYZ Corner Probe</button>
+        </div>
+
+        <div id="probe-pane-bore" style="display:none; flex-direction:column; gap:8px;">
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Approx Diam (mm) <input id="prb-b-approx" type="number" step="1" value="25" /></label>
+            <label class="cfg-field">Probe Diam (mm) <input id="prb-b-diam" type="number" step="0.1" value="6.35" /></label>
+            <label class="cfg-field">Feed (mm/min) <input id="prb-b-feed" type="number" step="20" value="120" /></label>
+          </div>
+          <button id="btn-run-probe-bore" class="btn btn-primary">Find Bore Center &amp; Zero XY</button>
+        </div>
+
+        <div id="probe-modal-msg" style="font-size:12px; color:var(--text-muted);"></div>
+      </div>
+      <div class="modal-footer">
+        <button id="probe-modal-done" class="btn">Close</button>
+      </div>
     </div>
   </div>
 
@@ -464,6 +808,7 @@ app.innerHTML = `
 const designViewport = new Viewport3D(document.getElementById('design-viewport')!);
 const simViewport = new Viewport3D(document.getElementById('sim-viewport')!);
 const runViewport = new Viewport3D(document.getElementById('run-viewport')!);
+const toolsViewport = new Viewport3D(document.getElementById('tools-viewport')!);
 const consoleEl = document.getElementById('console-log')!;
 const workspaceEl = document.getElementById('workspace')!;
 let jogStep = 1;
@@ -523,10 +868,37 @@ function updateControlStates(): void {
   setDisabled('btn-poll', !connected);
   setDisabled('btn-go-xy-zero', !connected || running || held);
   setDisabled('btn-probe-z', !connected || running || held);
+  setDisabled('btn-trace-outline', !connected || running || held || !runGcode);
+  setDisabled('btn-hm-scan', !connected || running || held);
+  setDisabled('btn-hm-from-gcode', !runGcode);
+  setDisabled('btn-hm-apply', !runGcode || !hasHeightMap);
+  setDisabled('btn-hm-save', !hasHeightMap);
+  setDisabled('btn-hm-clear', !hasHeightMap);
+  setDisabled('btn-wiz-cal-jog', !connected || running || held);
+  setDisabled('btn-wiz-cal-read', !connected || running || held);
+  setDisabled('btn-wiz-cal-apply', !connected || running || held);
   setDisabled('btn-resume-m6', !connected || !waitingToolChange);
   const resumeM6Btn = document.getElementById('btn-resume-m6');
   if (resumeM6Btn) resumeM6Btn.classList.toggle('btn-resume', connected && waitingToolChange);
   document.querySelectorAll<HTMLButtonElement>('.jog-grid [data-jog]').forEach((btn) => {
+    btn.disabled = !connected || running || held;
+  });
+  setDisabled('wcs-select', !connected || running || held);
+  setDisabled('btn-zero-all', !connected || running || held);
+  document.querySelectorAll<HTMLButtonElement>('[data-zero-axis]').forEach((btn) => {
+    btn.disabled = !connected || running || held;
+  });
+  document.querySelectorAll<HTMLButtonElement>('[data-ov]').forEach((btn) => {
+    btn.disabled = !connected;
+  });
+  setDisabled('btn-spindle-on', !connected || running);
+  setDisabled('btn-spindle-off', !connected);
+  setDisabled('btn-coolant-mist', !connected);
+  setDisabled('btn-coolant-flood', !connected);
+  setDisabled('btn-coolant-off', !connected);
+  setDisabled('mdi-input', !connected || running);
+  setDisabled('btn-mdi-send', !connected || running);
+  document.querySelectorAll<HTMLButtonElement>('.macro-run-btn').forEach((btn) => {
     btn.disabled = !connected || running || held;
   });
 
@@ -543,7 +915,7 @@ function updateControlStates(): void {
   setDisabled('cfg-tool-del', !editingToolId);
 }
 
-function setMode(mode: 'design' | 'sim' | 'run' | 'config'): void {
+function setMode(mode: 'design' | 'sim' | 'run' | 'tools' | 'config'): void {
   workspaceEl.setAttribute('data-mode', mode);
   document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === mode);
@@ -557,7 +929,7 @@ function setMode(mode: 'design' | 'sim' | 'run' | 'config'): void {
 
 document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const m = (btn.dataset.mode as 'design' | 'sim' | 'run' | 'config') || 'design';
+    const m = (btn.dataset.mode as 'design' | 'sim' | 'run' | 'tools' | 'config') || 'design';
     setMode(m);
   });
 });
@@ -787,15 +1159,123 @@ document.getElementById('btn-go-xy-zero')!.addEventListener('click', () =>
   postJSON('/api/machine/go-xy-zero', { sessionId, safeZ: 15 }).catch((e) => log(e.message))
 );
 
-document.getElementById('btn-probe-z')!.addEventListener('click', async () => {
+const probeModal = document.getElementById('probe-modal')!;
+document.getElementById('btn-probe-z')!.addEventListener('click', () => {
+  const plateZ = activeProfile?.probePlateThickness ?? 12.7;
+  setVal('prb-z-plate', plateZ);
+  setVal('prb-c-platez', plateZ);
+  document.getElementById('probe-modal-msg')!.textContent = '';
+  probeModal.classList.add('open');
+});
+['probe-modal-close', 'probe-modal-done'].forEach((id) =>
+  document.getElementById(id)!.addEventListener('click', () => probeModal.classList.remove('open'))
+);
+document.querySelectorAll<HTMLButtonElement>('.probe-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.ptab!;
+    document.querySelectorAll('.probe-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    ['z', 'corner', 'bore'].forEach((p) => {
+      document.getElementById(`probe-pane-${p}`)!.style.display = p === tab ? 'flex' : 'none';
+    });
+  });
+});
+
+document.getElementById('btn-run-probe-z')!.addEventListener('click', async () => {
+  const msg = document.getElementById('probe-modal-msg')!;
+  msg.textContent = 'Probing Z...';
   try {
     const res = await postJSON('/api/machine/probe-z', {
       sessionId,
-      config: { maxTravelMm: 30, feedMmPerMin: 100, plateThickness: 12.7, retractMm: 5 },
+      config: {
+        maxTravelMm: valNum('prb-z-travel', 30),
+        feedMmPerMin: valNum('prb-z-feed', 100),
+        plateThickness: valNum('prb-z-plate', 12.7),
+        retractMm: 5,
+      },
     });
+    msg.textContent = `Z probed at ${res.probed.z.toFixed(3)}mm and G54 Z zeroed.`;
     log(`Probed Z at ${res.probed.z.toFixed(3)}mm`);
   } catch (err) {
-    log(`Probe error: ${(err as Error).message}`);
+    msg.textContent = `Probe error: ${(err as Error).message}`;
+    log(msg.textContent);
+  }
+});
+
+document.getElementById('btn-run-probe-corner')!.addEventListener('click', async () => {
+  const msg = document.getElementById('probe-modal-msg')!;
+  msg.textContent = 'Probing XYZ corner...';
+  try {
+    const res = await postJSON('/api/machine/probe-corner', {
+      sessionId,
+      config: {
+        corner: (document.getElementById('prb-c-corner') as HTMLSelectElement).value,
+        probeDiameterMm: valNum('prb-c-diam', 6.35),
+        plateThicknessXy: valNum('prb-c-platexy', 10),
+        plateThicknessZ: valNum('prb-c-platez', 12.7),
+        stepOverXy: valNum('prb-c-step', 15),
+        dropZ: valNum('prb-c-drop', 5),
+        maxTravelMm: valNum('prb-c-travel', 25),
+        feedMmPerMin: valNum('prb-c-feed', 100),
+        retractMm: 5,
+        includeZ: (document.getElementById('prb-c-incz') as HTMLInputElement).checked,
+      },
+    });
+    msg.textContent = `Corner probed (X:${res.probed.x.toFixed(2)}, Y:${res.probed.y.toFixed(2)}, Z:${res.probed.z.toFixed(2)}). G54 zeroed.`;
+    log(msg.textContent);
+  } catch (err) {
+    msg.textContent = `Corner probe error: ${(err as Error).message}`;
+    log(msg.textContent);
+  }
+});
+
+document.getElementById('btn-run-probe-bore')!.addEventListener('click', async () => {
+  const msg = document.getElementById('probe-modal-msg')!;
+  msg.textContent = 'Finding bore center...';
+  try {
+    const res = await postJSON('/api/machine/probe-bore', {
+      sessionId,
+      config: {
+        approxDiameterMm: valNum('prb-b-approx', 25),
+        probeDiameterMm: valNum('prb-b-diam', 6.35),
+        maxTravelMm: valNum('prb-b-approx', 25) + 10,
+        feedMmPerMin: valNum('prb-b-feed', 120),
+      },
+    });
+    msg.textContent = `Bore centered & G54 XY zeroed! Measured Dia X:${res.diameterX.toFixed(2)}mm, Y:${res.diameterY.toFixed(2)}mm`;
+    log(msg.textContent);
+  } catch (err) {
+    msg.textContent = `Bore probe error: ${(err as Error).message}`;
+    log(msg.textContent);
+  }
+});
+
+document.getElementById('btn-trace-outline')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  try {
+    const insp = await postJSON('/api/gcode/inspect', { gcode, stock: getActiveStock() });
+    const b = insp.bounds;
+    if (!b || b.maxX <= b.minX || b.maxY <= b.minY) {
+      log('Cannot trace outline: G-code has no XY extent');
+      return;
+    }
+    const safeZ = activeProfile?.safeZ ?? 10;
+    const laserPower = valNum('outline-laser', 0);
+    await postJSON('/api/machine/trace-outline', {
+      sessionId,
+      config: {
+        minX: b.minX,
+        minY: b.minY,
+        maxX: b.maxX,
+        maxY: b.maxY,
+        safeZ,
+        feedMmPerMin: 1500,
+        laserPower,
+      },
+    });
+    log(`Tracing outline X[${b.minX.toFixed(1)}..${b.maxX.toFixed(1)}] Y[${b.minY.toFixed(1)}..${b.maxY.toFixed(1)}]`);
+  } catch (err) {
+    log(`Trace outline error: ${(err as Error).message}`);
   }
 });
 
@@ -1100,17 +1580,339 @@ document.querySelectorAll<HTMLButtonElement>('[data-step]').forEach((btn) => {
   });
 });
 
-document.querySelectorAll<HTMLButtonElement>('[data-jog]').forEach((btn) => {
+let lastWPos = { x: 0, y: 0, z: 0, a: 0 };
+let lastMPos = { x: 0, y: 0, z: 0, a: 0 };
+let m6SavedXY = { x: 0, y: 0, z: 0 };
+
+// Camera view presets across all 3 viewports
+document.querySelectorAll<HTMLButtonElement>('[data-cam-vp]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    const [dx, dy, dz] = (btn.dataset.jog || '0,0,0').split(',').map(Number);
-    postJSON('/api/machine/jog', {
-      sessionId,
-      x: dx * jogStep,
-      y: dy * jogStep,
-      z: dz * jogStep,
-      feed: 1200,
-    }).catch((e) => log(e.message));
+    const vp = btn.dataset.camVp;
+    const preset = (btn.dataset.camPreset as 'top' | 'front' | 'left' | 'iso') || 'iso';
+    if (vp === 'design') designViewport.setCameraPreset(preset);
+    else if (vp === 'sim') simViewport.setCameraPreset(preset);
+    else if (vp === 'run') runViewport.setCameraPreset(preset);
+    else if (vp === 'tools') toolsViewport.setCameraPreset(preset);
   });
+});
+
+// DRO zeroing & WCS (G54-G59)
+async function sendMDI(command: string): Promise<void> {
+  await postJSON('/api/machine/mdi', { sessionId, command });
+}
+
+document.getElementById('wcs-select')!.addEventListener('change', (ev) => {
+  const wcs = (ev.target as HTMLSelectElement).value;
+  sendMDI(wcs)
+    .then(() => log(`Switched coordinate system to ${wcs}`))
+    .catch((e) => log(`WCS error: ${e.message}`));
+});
+
+document.getElementById('btn-zero-all')!.addEventListener('click', () => {
+  sendMDI('G10 L20 P0 X0 Y0 Z0')
+    .then(() => log('Zeroed X, Y, Z work coordinates'))
+    .catch((e) => log(`Zero error: ${e.message}`));
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-zero-axis]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const axis = btn.dataset.zeroAxis!;
+    sendMDI(`G10 L20 P0 ${axis}0`)
+      .then(() => log(`Zeroed ${axis}`))
+      .catch((e) => log(`Zero ${axis} error: ${e.message}`));
+  });
+});
+
+// Continuous hold-to-jog (>180ms) & single-step tap (<180ms)
+document.querySelectorAll<HTMLButtonElement>('[data-jog]').forEach((btn) => {
+  let holdTimer: number | null = null;
+  let continuousActive = false;
+  const [dx, dy, dz] = (btn.dataset.jog || '0,0,0').split(',').map(Number);
+
+  const stopContinuous = () => {
+    if (holdTimer !== null) {
+      window.clearTimeout(holdTimer);
+      holdTimer = null;
+    }
+    if (continuousActive) {
+      continuousActive = false;
+      postJSON('/api/machine/realtime', { sessionId, cmd: 'jog-cancel' }).catch(() => {});
+    }
+  };
+
+  btn.addEventListener('pointerdown', () => {
+    if (btn.disabled) return;
+    continuousActive = false;
+    holdTimer = window.setTimeout(() => {
+      holdTimer = null;
+      continuousActive = true;
+      const dist = 500;
+      const feed = activeProfile?.maxFeedMmPerMin || 1800;
+      postJSON('/api/machine/jog', {
+        sessionId,
+        x: dx * dist,
+        y: dy * dist,
+        z: dz * dist,
+        feed,
+      }).catch((e) => log(e.message));
+    }, 180);
+  });
+
+  btn.addEventListener('pointerup', () => {
+    if (continuousActive) {
+      stopContinuous();
+      return;
+    }
+    stopContinuous();
+    if (!btn.disabled) {
+      postJSON('/api/machine/jog', {
+        sessionId,
+        x: dx * jogStep,
+        y: dy * jogStep,
+        z: dz * jogStep,
+        feed: 1200,
+      }).catch((e) => log(e.message));
+    }
+  });
+
+  btn.addEventListener('pointerleave', stopContinuous);
+  btn.addEventListener('pointercancel', stopContinuous);
+});
+
+// Keyboard jogging shortcuts in Run / Control
+window.addEventListener('keydown', (ev) => {
+  if (workspaceEl.getAttribute('data-mode') !== 'run') return;
+  if (currentMachineStatus !== 'Idle' && currentMachineStatus !== 'Jog') return;
+  const tag = (ev.target as HTMLElement)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+
+  let dx = 0, dy = 0, dz = 0;
+  if (ev.key === 'ArrowLeft') dx = -1;
+  else if (ev.key === 'ArrowRight') dx = 1;
+  else if (ev.key === 'ArrowUp') dy = 1;
+  else if (ev.key === 'ArrowDown') dy = -1;
+  else if (ev.key === 'PageUp') dz = 1;
+  else if (ev.key === 'PageDown') dz = -1;
+  else return;
+
+  ev.preventDefault();
+  postJSON('/api/machine/jog', {
+    sessionId,
+    x: dx * jogStep,
+    y: dy * jogStep,
+    z: dz * jogStep,
+    feed: 1200,
+  }).catch((e) => log(e.message));
+});
+
+// Overrides (Feed, Rapid, Spindle)
+document.querySelectorAll<HTMLButtonElement>('[data-ov]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    postJSON('/api/machine/realtime', { sessionId, cmd: btn.dataset.ov! }).catch((e) => log(e.message));
+  });
+});
+
+// Manual Spindle & Coolant
+document.getElementById('btn-spindle-on')!.addEventListener('click', () => {
+  const rpm = Math.max(0, Math.round(valNum('manual-rpm', 12000)));
+  sendMDI(`M3 S${rpm}`)
+    .then(() => log(`Spindle ON (${rpm} RPM)`))
+    .catch((e) => log(`Spindle error: ${e.message}`));
+});
+document.getElementById('btn-spindle-off')!.addEventListener('click', () => {
+  sendMDI('M5')
+    .then(() => log('Spindle OFF'))
+    .catch((e) => log(`Spindle error: ${e.message}`));
+});
+document.getElementById('btn-coolant-mist')!.addEventListener('click', () => {
+  sendMDI('M7').then(() => log('Mist coolant ON (M7)')).catch((e) => log(e.message));
+});
+document.getElementById('btn-coolant-flood')!.addEventListener('click', () => {
+  sendMDI('M8').then(() => log('Flood coolant ON (M8)')).catch((e) => log(e.message));
+});
+document.getElementById('btn-coolant-off')!.addEventListener('click', () => {
+  sendMDI('M9').then(() => log('Coolant OFF (M9)')).catch((e) => log(e.message));
+});
+
+// Interactive MDI Console with command history
+const mdiInput = document.getElementById('mdi-input') as HTMLInputElement;
+const mdiHistory: string[] = [];
+let mdiHistIdx = -1;
+
+async function submitMDI(): Promise<void> {
+  const cmd = mdiInput.value.trim();
+  if (!cmd) return;
+  mdiHistory.unshift(cmd);
+  if (mdiHistory.length > 50) mdiHistory.pop();
+  mdiHistIdx = -1;
+  mdiInput.value = '';
+  log(`> ${cmd}`);
+  try {
+    await sendMDI(cmd);
+  } catch (err) {
+    log(`MDI error: ${(err as Error).message}`);
+  }
+}
+
+document.getElementById('btn-mdi-send')!.addEventListener('click', submitMDI);
+mdiInput.addEventListener('keydown', (ev) => {
+  if (ev.key === 'Enter') {
+    ev.preventDefault();
+    submitMDI();
+  } else if (ev.key === 'ArrowUp' && mdiHistory.length > 0) {
+    ev.preventDefault();
+    mdiHistIdx = Math.min(mdiHistory.length - 1, mdiHistIdx + 1);
+    mdiInput.value = mdiHistory[mdiHistIdx];
+  } else if (ev.key === 'ArrowDown') {
+    ev.preventDefault();
+    if (mdiHistIdx > 0) {
+      mdiHistIdx--;
+      mdiInput.value = mdiHistory[mdiHistIdx];
+    } else {
+      mdiHistIdx = -1;
+      mdiInput.value = '';
+    }
+  }
+});
+
+// User Macros
+interface UserMacro {
+  id: string;
+  name: string;
+  gcode: string;
+}
+
+let loadedMacros: UserMacro[] = [];
+let editingMacroId = '';
+const macroModal = document.getElementById('macro-modal')!;
+
+function expandMacroVars(gcode: string): string {
+  return gcode
+    .replace(/\{work_x\}/gi, lastWPos.x.toFixed(3))
+    .replace(/\{work_y\}/gi, lastWPos.y.toFixed(3))
+    .replace(/\{work_z\}/gi, lastWPos.z.toFixed(3))
+    .replace(/\{mpos_x\}/gi, lastMPos.x.toFixed(3))
+    .replace(/\{mpos_y\}/gi, lastMPos.y.toFixed(3))
+    .replace(/\{mpos_z\}/gi, lastMPos.z.toFixed(3));
+}
+
+function renderMacros(): void {
+  const listEl = document.getElementById('macro-list')!;
+  listEl.innerHTML = loadedMacros
+    .map(
+      (m) => `<button class="btn macro-run-btn" data-id="${m.id}" title="Click to run · Right-click to edit">${m.name}</button>`
+    )
+    .join('');
+
+  listEl.querySelectorAll<HTMLButtonElement>('.macro-run-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const m = loadedMacros.find((x) => x.id === btn.dataset.id);
+      if (!m) return;
+      const expanded = expandMacroVars(m.gcode);
+      log(`Running macro "${m.name}"`);
+      sendMDI(expanded).catch((e) => log(`Macro error: ${e.message}`));
+    });
+    btn.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      const m = loadedMacros.find((x) => x.id === btn.dataset.id);
+      if (m) openMacroModal(m);
+    });
+  });
+  updateControlStates();
+}
+
+async function refreshMacros(): Promise<void> {
+  const res = await fetch('/api/macros');
+  const d = await res.json();
+  loadedMacros = d.macros || [];
+  renderMacros();
+}
+
+function openMacroModal(m: UserMacro | null): void {
+  editingMacroId = m?.id ?? '';
+  document.getElementById('macro-modal-title')!.textContent = m ? `Edit Macro: ${m.name}` : 'New Macro';
+  document.getElementById('macro-msg')!.textContent = '';
+  setVal('macro-name', m?.name ?? '');
+  (document.getElementById('macro-gcode') as HTMLTextAreaElement).value = m?.gcode ?? '';
+  setDisabled('btn-macro-del', !editingMacroId);
+  macroModal.classList.add('open');
+}
+
+document.getElementById('btn-macro-new')!.addEventListener('click', () => openMacroModal(null));
+document.getElementById('macro-modal-close')!.addEventListener('click', () => macroModal.classList.remove('open'));
+document.getElementById('btn-macro-cancel')!.addEventListener('click', () => macroModal.classList.remove('open'));
+
+document.getElementById('btn-macro-save')!.addEventListener('click', async () => {
+  const name = (document.getElementById('macro-name') as HTMLInputElement).value.trim();
+  const gcode = (document.getElementById('macro-gcode') as HTMLTextAreaElement).value.trim();
+  if (!name || !gcode) {
+    document.getElementById('macro-msg')!.textContent = 'Name and G-code are required.';
+    return;
+  }
+  const id = editingMacroId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `macro-${Date.now()}`;
+  try {
+    await postJSON('/api/macros', { id, name, gcode });
+    await refreshMacros();
+    macroModal.classList.remove('open');
+  } catch (err) {
+    document.getElementById('macro-msg')!.textContent = `Save failed: ${(err as Error).message}`;
+  }
+});
+
+document.getElementById('btn-macro-del')!.addEventListener('click', async () => {
+  if (!editingMacroId) return;
+  try {
+    const res = await fetch(`/api/macros/${encodeURIComponent(editingMacroId)}`, { method: 'DELETE' });
+    if (!res.ok) throw new Error(res.statusText);
+    await refreshMacros();
+    macroModal.classList.remove('open');
+  } catch (err) {
+    document.getElementById('macro-msg')!.textContent = `Delete failed: ${(err as Error).message}`;
+  }
+});
+
+refreshMacros().catch(() => {});
+
+// Guided M6 Tool Change Modal
+const m6Modal = document.getElementById('m6-modal')!;
+document.getElementById('m6-modal-close')!.addEventListener('click', () => m6Modal.classList.remove('open'));
+document.getElementById('btn-m6-simple')!.addEventListener('click', async () => {
+  try {
+    await postJSON('/api/machine/toolchange/resume', { sessionId });
+    waitingToolChange = false;
+    m6Modal.classList.remove('open');
+    updateControlStates();
+    log('Resumed after M6 tool change');
+  } catch (e) {
+    document.getElementById('m6-modal-msg')!.textContent = (e as Error).message;
+  }
+});
+document.getElementById('btn-m6-rezero')!.addEventListener('click', async () => {
+  const plateThickness = valNum('m6-plate', activeProfile?.probePlateThickness ?? 12.7);
+  const spindleRpm = valNum('m6-rpm', 14000);
+  const safeZ = activeProfile?.safeZ ?? 15;
+  document.getElementById('m6-modal-msg')!.textContent = 'Probing Z and returning to saved XY...';
+  try {
+    await postJSON('/api/machine/toolchange/rezero', {
+      sessionId,
+      config: { maxTravelMm: 30, feedMmPerMin: 100, plateThickness, retractMm: 5 },
+      safeZ,
+      savedXY: m6SavedXY,
+      spindleRpm,
+    });
+    waitingToolChange = false;
+    m6Modal.classList.remove('open');
+    updateControlStates();
+    log('Re-zeroed Z and resumed M6 job');
+  } catch (e) {
+    document.getElementById('m6-modal-msg')!.textContent = `Re-zero failed: ${(e as Error).message}`;
+  }
+});
+document.getElementById('btn-m6-abort')!.addEventListener('click', async () => {
+  await postJSON('/api/machine/realtime', { sessionId, cmd: 'reset' }).catch(() => {});
+  waitingToolChange = false;
+  m6Modal.classList.remove('open');
+  updateControlStates();
 });
 
 let wsEndpoint = '';
@@ -1130,11 +1932,37 @@ function connectWS(): void {
     const data = JSON.parse(ev.data);
     if (data.type === 'status' && data.state?.wpos) {
       const { x, y, z, a } = data.state.wpos;
+      lastWPos = { x, y, z, a: a || 0 };
+      if (data.state.mpos) {
+        lastMPos = {
+          x: data.state.mpos.x || 0,
+          y: data.state.mpos.y || 0,
+          z: data.state.mpos.z || 0,
+          a: data.state.mpos.a || 0,
+        };
+      }
       document.getElementById('dro-x')!.textContent = x.toFixed(3);
       document.getElementById('dro-y')!.textContent = y.toFixed(3);
       document.getElementById('dro-z')!.textContent = z.toFixed(3);
       document.getElementById('dro-a')!.textContent = a.toFixed(3);
       runViewport.setSpindlePosition(x, y, z);
+
+      const pins = String(data.state.pins || '');
+      document.getElementById('pin-x')?.classList.toggle('active', pins.includes('X'));
+      document.getElementById('pin-y')?.classList.toggle('active', pins.includes('Y'));
+      document.getElementById('pin-z')?.classList.toggle('active', pins.includes('Z'));
+      document.getElementById('pin-p')?.classList.toggle('active', pins.includes('P'));
+      const prbPill = document.getElementById('probe-continuity-pill');
+      if (prbPill) {
+        const triggered = pins.includes('P');
+        prbPill.classList.toggle('active', triggered);
+        prbPill.textContent = triggered ? 'Probe: CONTACT (Pn:P)' : 'Probe: Open';
+      }
+
+      if (data.state.feedOv) document.getElementById('ov-feed')!.textContent = `${data.state.feedOv}%`;
+      if (data.state.rapidOv) document.getElementById('ov-rapid')!.textContent = `${data.state.rapidOv}%`;
+      if (data.state.spindleOv) document.getElementById('ov-spindle')!.textContent = `${data.state.spindleOv}%`;
+
       if (data.state.status === 'Run' && runTotalLines > 0) {
         const actualLine = runViewport.advanceProgressToPosition(x, y, z);
         if (actualLine > 0) {
@@ -1147,7 +1975,10 @@ function connectWS(): void {
     }
     if ((data.type === 'status' || data.type === 'tool_change') && data.state?.status) {
       const prevStatus = currentMachineStatus;
-      if (data.state.status === 'Disconnected') waitingToolChange = false;
+      if (data.state.status === 'Disconnected') {
+        waitingToolChange = false;
+        m6Modal.classList.remove('open');
+      }
       setMachineStatusUI(data.state.status);
       if (prevStatus === 'Run' && data.state.status === 'Idle' && runTotalLines > 0 && runStreamedLines >= runTotalLines) {
         runViewport.setStreamProgress(runTotalLines);
@@ -1158,13 +1989,23 @@ function connectWS(): void {
     }
     if (data.type === 'tool_change') {
       waitingToolChange = true;
+      m6SavedXY = { x: lastWPos.x, y: lastWPos.y, z: lastWPos.z };
+      setVal('m6-plate', activeProfile?.probePlateThickness ?? 12.7);
+      document.getElementById('m6-modal-desc')!.textContent =
+        `Tool T${data.toolNumber} requested at (X=${m6SavedXY.x.toFixed(2)}, Y=${m6SavedXY.y.toFixed(2)}). Swap the bit, then choose how to continue:`;
+      document.getElementById('m6-modal-msg')!.textContent = '';
+      m6Modal.classList.add('open');
       updateControlStates();
-      log(`⚠ Tool Change (M6): Install T${data.toolNumber}, re-zero if needed, and click "Resume M6" to continue.`);
+      log(`⚠ Tool Change (M6): Install T${data.toolNumber}, re-zero if needed, and resume.`);
     }
     if (data.type === 'progress' && data.totalLines > 0) {
       runTotalLines = data.totalLines;
       runStreamedLines = data.currentLine;
       runViewport.setStreamLimit(data.currentLine);
+    }
+    if (data.type === 'heightmap_progress') {
+      document.getElementById('hm-status')!.textContent = `Scanning surface: ${data.done}/${data.total} points…`;
+      return;
     }
     if (data.message) log(`[${data.type}] ${data.message}`);
   };
@@ -1277,6 +2118,7 @@ function applyProfile(p: MachineProfile): void {
     designViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
     simViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
     runViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
+    toolsViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
   }
   if (!simInUse) {
     parseAndSimulate(false);
@@ -1847,6 +2689,18 @@ function renderToolSelects(): void {
     if (ball) rasterToolSelect.value = ball.id;
   }
 
+  const surfSel = document.getElementById('wiz-surf-tool') as HTMLSelectElement | null;
+  if (surfSel) {
+    const prevSurf = surfSel.value;
+    surfSel.innerHTML = allOpts;
+    if (prevSurf && loadedTools.some((t) => t.id === prevSurf)) {
+      surfSel.value = prevSurf;
+    } else {
+      const surfTool = loadedTools.find((t) => t.type === 'surfacing') ?? loadedTools[0];
+      if (surfTool) surfSel.value = surfTool.id;
+    }
+  }
+
   renderToolList();
 }
 
@@ -1918,6 +2772,7 @@ function applyTheme(theme: 'dark' | 'light'): void {
   designViewport.setTheme(theme);
   simViewport.setTheme(theme);
   runViewport.setTheme(theme);
+  toolsViewport.setTheme(theme);
 }
 
 themeBtn.addEventListener('click', () => {
@@ -2011,6 +2866,7 @@ interface ImportedShape {
   id: string;
   layer: string;
   color: string;
+  points?: { x: number; y: number }[];
 }
 
 let importedShapes: ImportedShape[] = [];
@@ -2245,9 +3101,41 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
   const rampLengthMm = parseFloat((document.getElementById('cam-ramp') as HTMLInputElement).value) || 0;
 
   const shapeIds = selectedShapes.map((s) => s.id);
-  const kind = opVal === 'pocket' ? 'pocket' : 'profile';
+  const kind =
+    opVal === 'pocket'
+      ? 'pocket'
+      : opVal === 'facing'
+        ? 'facing'
+        : opVal === 'drill'
+          ? 'drill'
+          : opVal === 'vcarve'
+            ? 'vcarve'
+            : 'profile';
   const profileSide =
     opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
+  const climb = (document.getElementById('cam-climb') as HTMLInputElement).checked;
+  const restRoughDiamMm = parseFloat((document.getElementById('cam-rest-diam') as HTMLInputElement).value) || 0;
+
+  let facingW = 0;
+  let facingH = 0;
+  if (kind === 'facing') {
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const sh of selectedShapes) {
+      for (const p of sh.points || []) {
+        if (p.x < minX) minX = p.x;
+        if (p.x > maxX) maxX = p.x;
+        if (p.y < minY) minY = p.y;
+        if (p.y > maxY) maxY = p.y;
+      }
+    }
+    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+      facingW = maxX - minX;
+      facingH = maxY - minY;
+    } else {
+      facingW = getActiveStock().widthX;
+      facingH = getActiveStock().depthY;
+    }
+  }
 
   const safeZ = activeProfile?.safeZ ?? 10;
 
@@ -2261,8 +3149,12 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
           kind,
           profileSide,
           shapeIds,
+          widthMm: facingW,
+          heightMm: facingH,
           targetDepthMm: depth,
           rampLengthMm,
+          climb,
+          restRoughDiamMm,
           tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
           tool: {
             number: selectedTool?.number ?? 1,
@@ -2339,6 +3231,287 @@ document.getElementById('btn-raster-gen')!.addEventListener('click', async () =>
     updateControlStates();
   } catch (err) {
     log(`Raster CAM error: ${(err as Error).message}`);
+  }
+});
+
+// --- TOOLS / WIZARDS ---
+document.querySelectorAll<HTMLButtonElement>('.wiz-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const wiz = btn.dataset.wiz!;
+    document.querySelectorAll('.wiz-tab').forEach((b) => b.classList.toggle('active', b === btn));
+    ['surfacing', 'calibration', 'squaring', 'leveler'].forEach((p) => {
+      document.getElementById(`wiz-pane-${p}`)!.style.display = p === wiz ? 'flex' : 'none';
+    });
+    toolsViewport.clear();
+    toolsViewport.setHeightMap(null);
+    document.getElementById('tools-summary')!.textContent = 'Ready';
+    document.getElementById('tools-overlay')!.textContent = 'Tools / Wizards';
+    (document.getElementById('tools-gcode') as HTMLTextAreaElement).value = '';
+  });
+});
+
+// 1. Wasteboard Surfacing Wizard
+document.getElementById('btn-wiz-surf-gen')!.addEventListener('click', async () => {
+  const w = valNum('wiz-surf-w', 300);
+  const h = valNum('wiz-surf-h', 300);
+  const depth = valNum('wiz-surf-depth', 0.5);
+  const stepover = valNum('wiz-surf-stepover', 60);
+  const feed = valNum('wiz-surf-feed', 1500);
+  const rpm = valNum('wiz-surf-rpm', 16000);
+  const toolId = (document.getElementById('wiz-surf-tool') as HTMLSelectElement).value;
+  const t = loadedTools.find((x) => x.id === toolId);
+  const diam = t?.diameterMm ?? 25.4;
+  const safeZ = activeProfile?.safeZ ?? 10;
+  try {
+    const res = await postJSON('/api/cam/generate', {
+      job: {
+        safeZ,
+        shapes: [],
+        operations: [{
+          kind: 'facing',
+          widthMm: w,
+          heightMm: h,
+          targetDepthMm: depth,
+          tool: {
+            number: t?.number ?? 1,
+            name: t?.name ?? `Surfacing ${diam}mm`,
+            type: t?.type ?? 'surfacing',
+            diameterMm: diam,
+            fluteLengthMm: t?.fluteLengthMm ?? 12,
+            angleDeg: 0,
+            stepdownMm: depth,
+            stepoverPct: stepover,
+            feedMmPerMin: feed,
+            plungeMmPerMin: Math.max(100, feed * 0.25),
+            spindleRpm: rpm,
+          },
+        }],
+      },
+      stock: { widthX: w, depthY: h, heightZ: Math.max(12, depth + 5), resolutionMm: Math.max(1, Math.max(w, h) / 150) },
+    });
+    (document.getElementById('tools-gcode') as HTMLTextAreaElement).value = res.gcode;
+    toolsViewport.renderSimulation(res.simulation);
+    document.getElementById('tools-summary')!.textContent = `Surfacing ${w}x${h}mm | Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s`;
+    document.getElementById('tools-overlay')!.textContent = 'Surfacing Pass Ready';
+    log(`Generated wasteboard surfacing pass (${res.gcode.split('\n').length} lines)`);
+  } catch (err) {
+    log(`Surfacing wizard error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-wiz-surf-sim')!.addEventListener('click', () => {
+  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = gcode;
+  simDirty = true;
+  setMode('sim');
+  parseAndSimulate();
+});
+
+document.getElementById('btn-wiz-surf-run')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  await loadRunGCode(gcode);
+  setMode('run');
+});
+
+// 2. Steps/mm Calibration Wizard
+function updateCalibrationCalc(): void {
+  const cur = valNum('wiz-cal-cur', 80);
+  const cmd = valNum('wiz-cal-cmd', 100);
+  const meas = valNum('wiz-cal-meas', 100);
+  const next = meas > 0 ? cur * (cmd / meas) : cur;
+  document.getElementById('wiz-cal-result')!.innerHTML = `New Steps/mm: <strong>${next.toFixed(3)}</strong>`;
+}
+['wiz-cal-cur', 'wiz-cal-cmd', 'wiz-cal-meas'].forEach((id) =>
+  document.getElementById(id)!.addEventListener('input', updateCalibrationCalc)
+);
+
+document.getElementById('btn-wiz-cal-read')!.addEventListener('click', async () => {
+  const axis = (document.getElementById('wiz-cal-axis') as HTMLSelectElement).value;
+  const settingId = axis === 'X' ? 100 : axis === 'Y' ? 101 : 102;
+  try {
+    const res = await fetch('/api/machine/settings');
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    const row = (data.settings as GrblSettingRow[]).find((r) => r.id === settingId);
+    if (row) {
+      setVal('wiz-cal-cur', row.value);
+      updateCalibrationCalc();
+      log(`Read $${settingId} = ${row.value}`);
+    }
+  } catch (err) {
+    log(`Read steps/mm failed: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-wiz-cal-jog')!.addEventListener('click', async () => {
+  const axis = (document.getElementById('wiz-cal-axis') as HTMLSelectElement).value;
+  const cmd = valNum('wiz-cal-cmd', 100);
+  try {
+    await postJSON('/api/machine/jog', {
+      sessionId,
+      dx: axis === 'X' ? cmd : 0,
+      dy: axis === 'Y' ? cmd : 0,
+      dz: axis === 'Z' ? cmd : 0,
+      feed: 1200,
+    });
+    log(`Jogged ${axis} by ${cmd}mm`);
+  } catch (err) {
+    log(`Calibration jog error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-wiz-cal-apply')!.addEventListener('click', async () => {
+  const axis = (document.getElementById('wiz-cal-axis') as HTMLSelectElement).value;
+  const settingId = axis === 'X' ? 100 : axis === 'Y' ? 101 : 102;
+  const cur = valNum('wiz-cal-cur', 80);
+  const cmd = valNum('wiz-cal-cmd', 100);
+  const meas = valNum('wiz-cal-meas', 100);
+  if (meas <= 0) return;
+  const next = Number((cur * (cmd / meas)).toFixed(3));
+  try {
+    const res = await fetch('/api/machine/settings', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sessionId, settings: { [String(settingId)]: next } }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    setVal('wiz-cal-cur', next);
+    updateCalibrationCalc();
+    log(`Updated $${settingId} = ${next} steps/mm`);
+  } catch (err) {
+    log(`Write steps/mm failed: ${(err as Error).message}`);
+  }
+});
+
+// 3. Gantry XY Squaring Wizard
+function updateSquaringCalc(): void {
+  const a = valNum('wiz-sq-a', 300);
+  const b = valNum('wiz-sq-b', 400);
+  const c = valNum('wiz-sq-c', 500);
+  const expected = Math.hypot(a, b);
+  const errMM = c - expected;
+  const cosTheta = Math.max(-1, Math.min(1, (a * a + b * b - c * c) / (2 * Math.max(1, a * b))));
+  const angleDeg = (Math.acos(cosTheta) * 180) / Math.PI - 90;
+  const advice =
+    Math.abs(errMM) < 0.2
+      ? 'Square!'
+      : errMM > 0
+        ? 'Angle > 90°: shift right Y-rail forward or left Y-rail back.'
+        : 'Angle < 90°: shift right Y-rail back or left Y-rail forward.';
+  document.getElementById('wiz-sq-result')!.textContent =
+    `Expected C: ${expected.toFixed(2)} mm | Delta: ${errMM >= 0 ? '+' : ''}${errMM.toFixed(2)} mm (${angleDeg >= 0 ? '+' : ''}${angleDeg.toFixed(3)}°) — ${advice}`;
+}
+['wiz-sq-a', 'wiz-sq-b', 'wiz-sq-c'].forEach((id) =>
+  document.getElementById(id)!.addEventListener('input', updateSquaringCalc)
+);
+
+// 4. Surface Height-Map Auto-Leveler
+let hasHeightMap = false;
+document.getElementById('btn-hm-from-gcode')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) {
+    log('Load G-code in Run / Control first');
+    return;
+  }
+  try {
+    const insp = await postJSON('/api/gcode/inspect', { gcode, stock: getActiveStock() });
+    const b = insp.bounds;
+    if (b && b.maxX > b.minX && b.maxY > b.minY) {
+      setVal('hm-minx', b.minX.toFixed(1));
+      setVal('hm-maxx', b.maxX.toFixed(1));
+      setVal('hm-miny', b.minY.toFixed(1));
+      setVal('hm-maxy', b.maxY.toFixed(1));
+    }
+  } catch (err) {
+    log(`Inspect error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-hm-scan')!.addEventListener('click', async () => {
+  const statusEl = document.getElementById('hm-status')!;
+  statusEl.textContent = 'Starting height-map scan...';
+  try {
+    const res = await postJSON('/api/heightmap/probe', {
+      sessionId,
+      config: {
+        minX: valNum('hm-minx', 0),
+        maxX: valNum('hm-maxx', 100),
+        minY: valNum('hm-miny', 0),
+        maxY: valNum('hm-maxy', 100),
+        cols: Math.max(2, Math.round(valNum('hm-cols', 5))),
+        rows: Math.max(2, Math.round(valNum('hm-rows', 5))),
+        safeZ: valNum('hm-safez', 5),
+        maxTravelMm: valNum('hm-travel', 20),
+        feedMmPerMin: valNum('hm-feed', 100),
+      },
+    });
+    toolsViewport.setHeightMap(res.grid);
+    hasHeightMap = true;
+    updateControlStates();
+    statusEl.textContent = `Scanned ${res.grid.cols}x${res.grid.rows} height-map.`;
+    document.getElementById('tools-overlay')!.textContent = `Height-Map (${res.grid.cols}x${res.grid.rows})`;
+    log(statusEl.textContent);
+  } catch (err) {
+    statusEl.textContent = `Scan failed: ${(err as Error).message}`;
+    log(statusEl.textContent);
+  }
+});
+
+document.getElementById('btn-hm-load')!.addEventListener('click', () => {
+  (document.getElementById('hm-file-input') as HTMLInputElement).click();
+});
+document.getElementById('hm-file-input')!.addEventListener('change', async (ev) => {
+  const file = (ev.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  try {
+    const xyz = await file.text();
+    const res = await postJSON('/api/heightmap/import', { xyz });
+    toolsViewport.setHeightMap(res.grid);
+    hasHeightMap = true;
+    updateControlStates();
+    document.getElementById('hm-status')!.textContent = `Loaded ${file.name} (${res.grid.cols}x${res.grid.rows}).`;
+    document.getElementById('tools-overlay')!.textContent = `Height-Map (${res.grid.cols}x${res.grid.rows})`;
+  } catch (err) {
+    log(`Height-map load error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-hm-save')!.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/heightmap/export');
+    if (!res.ok) throw new Error('No height-map loaded');
+    const txt = await res.text();
+    downloadFallback('heightmap.xyz', txt);
+  } catch (err) {
+    log(`Height-map export error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-hm-clear')!.addEventListener('click', async () => {
+  await fetch('/api/heightmap', { method: 'DELETE' });
+  toolsViewport.setHeightMap(null);
+  hasHeightMap = false;
+  updateControlStates();
+  document.getElementById('hm-status')!.textContent = 'Height-map cleared.';
+});
+
+document.getElementById('btn-hm-apply')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) {
+    log('Load G-code in Run / Control first');
+    return;
+  }
+  try {
+    const res = await postJSON('/api/heightmap/apply', { gcode, segmentMaxMm: 3.0 });
+    await loadRunGCode(res.gcode);
+    document.getElementById('hm-status')!.textContent = 'Applied height-map Z-compensation to Run G-Code.';
+    log('Applied height-map Z-compensation to Run G-Code.');
+    setMode('run');
+  } catch (err) {
+    log(`Apply height-map error: ${(err as Error).message}`);
   }
 });
 

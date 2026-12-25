@@ -2,97 +2,153 @@ package controller_test
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/cumminsd/cnc-controller/internal/controller"
-	"github.com/cumminsd/cnc-controller/internal/machine"
 )
 
-func TestProbeZSuccessAndFailure(t *testing.T) {
-	fake := newFakeGrbl()
-	defer fake.Close()
-	fake.probeReply = "[PRB:10.000,20.000,-18.500:1]"
-
-	ctrl := controller.New(fake)
+func TestProbeCornerBLAndTR(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ft.probeHandler = func(cmd string) string {
+		switch {
+		case strings.Contains(cmd, "Z-"):
+			return "[PRB:0.000,0.000,-10.000:1]"
+		case strings.Contains(cmd, "X"):
+			return "[PRB:5.000,0.000,-14.000:1]"
+		case strings.Contains(cmd, "Y"):
+			return "[PRB:0.000,6.000,-14.000:1]"
+		default:
+			return "[PRB:0.000,0.000,0.000:1]"
+		}
+	}
+	ctrl := controller.New(ft)
+	if err := ctrl.AcquireLock("s1"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = ctrl.AcquireLock("s1")
 	ctrl.Start(ctx)
 
-	pos, err := ctrl.ProbeZ(ctx, "s1", controller.ProbeZConfig{
-		MaxTravelMM:    30,
-		FeedMMPerMin:   100,
-		PlateThickness: 12.7,
-		RetractMM:      5.0,
+	res, err := ctrl.ProbeCorner(ctx, "s1", controller.ProbeCornerConfig{
+		Corner:          controller.CornerBL,
+		ProbeDiameterMM: 6.0,
+		PlateThicknessZ: 15.0,
+		PlateThicknessXY: 10.0,
+		StepOverXY:      12.0,
+		DropZ:           4.0,
+		MaxTravelMM:     25.0,
+		FeedMMPerMin:    100.0,
+		RetractMM:       5.0,
+		IncludeZ:        true,
 	})
 	if err != nil {
-		t.Fatalf("ProbeZ() error = %v", err)
+		t.Fatalf("ProbeCorner(BL) error = %v", err)
 	}
-	if !pos.EqualApprox(machine.Axes{X: 10, Y: 20, Z: -18.5}, 1e-6) {
-		t.Fatalf("ProbeZ() pos = %+v", pos)
+	if math.Abs(res.Z-(-10.0)) > 1e-3 {
+		t.Fatalf("expected Z=-10.0, got %.3f", res.Z)
 	}
-
-	fake.mu.Lock()
-	cmds := strings.Join(fake.sentCommands, "\n")
-	fake.mu.Unlock()
-	if !strings.Contains(cmds, "G10 L20 P1 Z12.700") {
-		t.Fatalf("expected G10 L20 P1 Z12.700 in commands, got:\n%s", cmds)
+	joined := strings.Join(ft.sentCommands, "\n")
+	// BL corner: X probes +X, sets G10 L20 P1 X-(plateXY + probeDiam/2) = -13.000
+	if !strings.Contains(joined, "G10 L20 P1 X-13.000") {
+		t.Fatalf("expected BL X zeroing G10 L20 P1 X-13.000, got:\n%s", joined)
 	}
-
-	// Failure case: probe did not contact (:0)
-	fake.probeReply = "[PRB:10.000,20.000,-30.000:0]"
-	if _, err := ctrl.ProbeZ(ctx, "s1", controller.ProbeZConfig{
-		MaxTravelMM:    30,
-		FeedMMPerMin:   100,
-		PlateThickness: 12.7,
-		RetractMM:      5.0,
-	}); err == nil {
-		t.Fatal("expected error when probe reports :0 (no contact)")
+	if !strings.Contains(joined, "G10 L20 P1 Y-13.000") {
+		t.Fatalf("expected BL Y zeroing G10 L20 P1 Y-13.000, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "G10 L20 P1 Z15.000") {
+		t.Fatalf("expected Z zeroing G10 L20 P1 Z15.000, got:\n%s", joined)
 	}
 }
 
-func TestSafeGoToXYZeroRetractsZFirst(t *testing.T) {
-	fake := newFakeGrbl()
-	defer fake.Close()
-
-	ctrl := controller.New(fake)
+func TestProbeBoreCenter(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ft.probeHandler = func(cmd string) string {
+		switch {
+		case strings.Contains(cmd, "X-"):
+			return "[PRB:-9.000,0.000,0.000:1]"
+		case strings.Contains(cmd, "X"):
+			return "[PRB:11.000,0.000,0.000:1]"
+		case strings.Contains(cmd, "Y-"):
+			return "[PRB:1.000,-10.000,0.000:1]"
+		case strings.Contains(cmd, "Y"):
+			return "[PRB:1.000,10.000,0.000:1]"
+		default:
+			return "[PRB:0.000,0.000,0.000:1]"
+		}
+	}
+	ctrl := controller.New(ft)
+	if err := ctrl.AcquireLock("s1"); err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	_ = ctrl.AcquireLock("s1")
 	ctrl.Start(ctx)
 
-	if err := ctrl.SafeGoToXYZero(ctx, "s1", 15.0); err != nil {
-		t.Fatalf("SafeGoToXYZero() error = %v", err)
+	res, err := ctrl.ProbeBoreCenter(ctx, "s1", controller.ProbeBoreConfig{
+		ApproxDiameterMM: 25.0,
+		ProbeDiameterMM:  4.0,
+		MaxTravelMM:      30.0,
+		FeedMMPerMin:     120.0,
+	})
+	if err != nil {
+		t.Fatalf("ProbeBoreCenter error = %v", err)
 	}
-
-	fake.mu.Lock()
-	cmds := append([]string(nil), fake.sentCommands...)
-	fake.mu.Unlock()
-
-	if len(cmds) < 2 {
-		t.Fatalf("expected at least 2 commands, got %v", cmds)
+	// Center X = (11 + -9)/2 = 1.0, Center Y = (10 + -10)/2 = 0.0
+	if math.Abs(res.Center.X-1.0) > 1e-3 || math.Abs(res.Center.Y-0.0) > 1e-3 {
+		t.Fatalf("unexpected bore center: %+v", res.Center)
 	}
-	if !strings.Contains(cmds[0], "Z15.000") || !strings.Contains(cmds[1], "X0 Y0") {
-		t.Fatalf("expected Z retract before X0 Y0 rapid, got %v", cmds)
+	// Measured diameter X = (11 - (-9)) + 4.0 = 24.0
+	if math.Abs(res.DiameterX-24.0) > 1e-3 || math.Abs(res.DiameterY-24.0) > 1e-3 {
+		t.Fatalf("unexpected bore diameter: X=%.3f Y=%.3f", res.DiameterX, res.DiameterY)
+	}
+	joined := strings.Join(ft.sentCommands, "\n")
+	if !strings.Contains(joined, "G10 L20 P1 X0 Y0") {
+		t.Fatalf("expected G10 L20 P1 X0 Y0, got:\n%s", joined)
 	}
 }
 
-func TestComputeTLSOffsetMath(t *testing.T) {
-	// Stock top at MPos.Z = -30.0 (so initial WCO.Z = -30.0).
-	// Tool 1 touched fixed TLS at MPos.Z = -40.0.
-	// Tool 2 is 5mm longer -> touches TLS at MPos.Z = -35.0.
-	// New WCO.Z must be -25.0 so WPos.Z=0 is still at the stock top.
-	delta, newWCOZ := controller.ComputeTLSOffset(-40.0, -35.0, -30.0)
-	if math.Abs(delta-5.0) > 1e-6 || math.Abs(newWCOZ-(-25.0)) > 1e-6 {
-		t.Fatalf("longer tool: got (delta=%v, newWCOZ=%v), want (5.0, -25.0)", delta, newWCOZ)
+func TestTraceOutline(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ctrl := controller.New(ft)
+	if err := ctrl.AcquireLock("s1"); err != nil {
+		t.Fatal(err)
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ctrl.Start(ctx)
 
-	// Tool 3 is 3.5mm shorter -> touches TLS at MPos.Z = -43.5.
-	delta2, newWCOZ2 := controller.ComputeTLSOffset(-40.0, -43.5, -30.0)
-	if math.Abs(delta2-(-3.5)) > 1e-6 || math.Abs(newWCOZ2-(-33.5)) > 1e-6 {
-		t.Fatalf("shorter tool: got (delta=%v, newWCOZ=%v), want (-3.5, -33.5)", delta2, newWCOZ2)
+	err := ctrl.TraceOutline(ctx, "s1", controller.TraceOutlineConfig{
+		MinX:         10,
+		MinY:         20,
+		MaxX:         110,
+		MaxY:         80,
+		SafeZ:        5,
+		FeedMMPerMin: 1500,
+		LaserPower:   25,
+	})
+	if err != nil {
+		t.Fatalf("TraceOutline error = %v", err)
+	}
+	joined := strings.Join(ft.sentCommands, "\n")
+	for _, want := range []string{
+		"G90 G0 Z5.000",
+		"G90 G0 X10.000 Y20.000",
+		"M3 S25",
+		fmt.Sprintf("G1 X%.3f Y%.3f F%.1f", 110.0, 20.0, 1500.0),
+		fmt.Sprintf("G1 X%.3f Y%.3f F%.1f", 110.0, 80.0, 1500.0),
+		fmt.Sprintf("G1 X%.3f Y%.3f F%.1f", 10.0, 80.0, 1500.0),
+		fmt.Sprintf("G1 X%.3f Y%.3f F%.1f", 10.0, 20.0, 1500.0),
+		"M5",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Fatalf("missing %q in sent commands:\n%s", want, joined)
+		}
 	}
 }

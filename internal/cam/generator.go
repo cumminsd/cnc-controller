@@ -54,7 +54,7 @@ func GenerateGCode(job Job) (string, error) {
 		case OpFacing:
 			emitFacing(&b, job.SafeZ, op)
 		case OpDrill:
-			emitDrill(&b, job.SafeZ, op)
+			emitDrill(&b, job.SafeZ, op, shapeMap)
 		case OpVCarve:
 			if err := emitVCarve(&b, job.SafeZ, op, shapeMap); err != nil {
 				return "", err
@@ -301,6 +301,10 @@ func emitProfile(b *strings.Builder, safeZ float64, op Operation, shapeMap map[s
 	}
 
 	for _, lp := range ordered {
+		pts := lp.pts
+		if op.Climb {
+			pts = reversePath(pts)
+		}
 		for passIdx, z := range depths {
 			isFirst := passIdx == 0
 			isFinal := passIdx == len(depths)-1
@@ -311,7 +315,7 @@ func emitProfile(b *strings.Builder, safeZ float64, op Operation, shapeMap map[s
 			// On closed loops without tabs, stay down at the start XY between consecutive depth passes.
 			retractBefore := isFirst || !lp.closed
 			retractAfter := isFinal || !lp.closed
-			emitLoopPass(b, safeZ, lp.pts, lp.closed, z, op.Tool, op.RampLengthMM, tabs, retractBefore, retractAfter)
+			emitLoopPass(b, safeZ, pts, lp.closed, z, op.Tool, op.RampLengthMM, tabs, retractBefore, retractAfter)
 		}
 	}
 	return nil
@@ -339,6 +343,16 @@ func emitPocket(b *strings.Builder, safeZ float64, op Operation, shapeMap map[st
 		return fmt.Errorf("pocket requires at least one closed shape")
 	}
 	region := normalizeCompoundOrientation(rawPolys)
+	if op.RestRoughDiamMM > op.Tool.DiameterMM {
+		rest, err := RestArea(region, op.RestRoughDiamMM, op.Tool.DiameterMM)
+		if err != nil {
+			return err
+		}
+		if len(rest) == 0 {
+			return nil
+		}
+		region = rest
+	}
 
 	// Build concentric inward offset rings from outer boundary inward.
 	var rings [][]clipper2.Path
@@ -366,7 +380,11 @@ func emitPocket(b *strings.Builder, safeZ float64, op Operation, shapeMap map[st
 		for _, layerRings := range rings {
 			for _, ring := range layerRings {
 				if len(ring) >= 3 {
-					emitLoopWithRampAndTabs(b, safeZ, ring, true, z, op.Tool, op.RampLengthMM, TabConfig{})
+					pts := ring
+					if op.Climb {
+						pts = reversePath(pts)
+					}
+					emitLoopWithRampAndTabs(b, safeZ, pts, true, z, op.Tool, op.RampLengthMM, TabConfig{})
 				}
 			}
 		}
@@ -403,8 +421,34 @@ func emitFacing(b *strings.Builder, safeZ float64, op Operation) {
 	fmt.Fprintf(b, "G0 Z%.3f\n", safeZ)
 }
 
-func emitDrill(b *strings.Builder, safeZ float64, op Operation) {
-	for _, pt := range op.DrillPoints {
+func emitDrill(b *strings.Builder, safeZ float64, op Operation, shapeMap map[string]importer.VectorShape) {
+	pts := op.DrillPoints
+	if len(pts) == 0 && len(op.ShapeIDs) > 0 {
+		for _, id := range op.ShapeIDs {
+			sh, ok := shapeMap[id]
+			if !ok || len(sh.Points) == 0 {
+				continue
+			}
+			minX, maxX := sh.Points[0].X, sh.Points[0].X
+			minY, maxY := sh.Points[0].Y, sh.Points[0].Y
+			for _, p := range sh.Points[1:] {
+				if p.X < minX {
+					minX = p.X
+				}
+				if p.X > maxX {
+					maxX = p.X
+				}
+				if p.Y < minY {
+					minY = p.Y
+				}
+				if p.Y > maxY {
+					maxY = p.Y
+				}
+			}
+			pts = append(pts, clipper2.Point{X: (minX + maxX) * 0.5, Y: (minY + maxY) * 0.5})
+		}
+	}
+	for _, pt := range pts {
 		fmt.Fprintf(b, "G0 Z%.3f\n", safeZ)
 		fmt.Fprintf(b, "G0 X%.3f Y%.3f\n", pt.X, pt.Y)
 		for _, z := range depthPasses(op.TargetDepthMM, op.Tool.StepdownMM) {

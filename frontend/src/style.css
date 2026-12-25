@@ -108,9 +108,18 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .workspace[data-mode="config"] {
   grid-template-columns: 1fr 1fr;
 }
-.cfg-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.cfg-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; }
-.cfg-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); }
+.workspace[data-mode="tools"] {
+  grid-template-columns: 360px 1fr;
+}
+.workspace[data-mode="tools"] .panel-right {
+  display: none;
+}
+.wiz-tabs { display: flex; gap: 6px; flex-wrap: wrap; }
+.wiz-tab.active { background: var(--accent); color: #fff; border-color: var(--accent); }
+.cfg-grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; min-width: 0; }
+.cfg-grid-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 8px; min-width: 0; }
+.cfg-field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--text-secondary); min-width: 0; }
+.cfg-field input, .cfg-field select { min-width: 0; max-width: 100%; }
 
 .cfg-list { display: flex; flex-direction: column; gap: 4px; overflow-y: auto; flex: 1; }
 .cfg-item {
@@ -154,11 +163,31 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
   display: flex; flex-direction: column; gap: 10px; overflow-y: auto;
 }
 .dro-row {
-  display: flex; align-items: center; justify-content: space-between;
-  background: var(--bg-input); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  background: var(--bg-input); padding: 6px 10px; border-radius: 6px; border: 1px solid var(--border);
 }
-.dro-axis { font-size: 18px; font-weight: 800; color: var(--dro-axis); width: 24px; }
-.dro-val { font-family: ui-monospace, monospace; font-size: 22px; font-weight: 700; }
+.dro-axis { font-size: 16px; font-weight: 800; color: var(--dro-axis); width: 20px; }
+.dro-val { font-family: ui-monospace, monospace; font-size: 20px; font-weight: 700; flex: 1; text-align: right; }
+.btn-zero { min-height: 24px; padding: 2px 7px; font-size: 11px; border-radius: 4px; }
+
+.cam-presets {
+  position: absolute; top: 8px; right: 8px; display: flex; gap: 4px; z-index: 5;
+}
+.cam-presets .btn { min-height: 24px; padding: 2px 7px; font-size: 11px; border-radius: 4px; opacity: 0.88; }
+
+.pin-row { display: flex; gap: 6px; align-items: center; font-size: 11px; }
+.pin-badge {
+  padding: 2px 7px; border-radius: 4px; font-weight: 700;
+  background: var(--bg-input); border: 1px solid var(--border); color: var(--text-muted);
+}
+.pin-badge.active { background: #d97706; border-color: #f59e0b; color: #fff; }
+
+.ov-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; }
+.ov-row .btn { min-height: 26px; padding: 2px 8px; font-size: 11px; }
+.ov-val { font-family: ui-monospace, monospace; font-weight: 700; min-width: 40px; text-align: center; }
+
+.macro-grid { display: flex; flex-wrap: wrap; gap: 6px; }
+.macro-grid .btn { min-height: 28px; padding: 4px 10px; font-size: 12px; }
 
 .viewport-wrap {
   position: relative; flex: 1; background: var(--bg-viewport); border-radius: 6px;

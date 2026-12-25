@@ -21,8 +21,10 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/gcode"
+	"github.com/cumminsd/cnc-controller/internal/heightmap"
 	"github.com/cumminsd/cnc-controller/internal/importer"
 	"github.com/cumminsd/cnc-controller/internal/machine"
+	"github.com/cumminsd/cnc-controller/internal/macro"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
@@ -59,6 +61,7 @@ type Config struct {
 	Settings       *config.Store
 	Profiles       profile.Store
 	Tools          tool.Store
+	Macros         macro.Store
 	Updater        *updater.Updater
 	ListPorts      func() ([]string, error)
 	DialSerial     func(port string, baud int) (controller.Transport, error)
@@ -76,6 +79,7 @@ type Server struct {
 	ctrl      *controller.Controller
 	transport controller.Transport
 	cancel    context.CancelFunc
+	heightMap *heightmap.Grid
 
 	wsMu    sync.Mutex
 	clients map[*websocket.Conn]struct{}
@@ -115,6 +119,9 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/tools", s.handleListTools)
 	s.mux.HandleFunc("POST /api/tools", s.handleSaveTool)
 	s.mux.HandleFunc("DELETE /api/tools/{id}", s.handleDeleteTool)
+	s.mux.HandleFunc("GET /api/macros", s.handleListMacros)
+	s.mux.HandleFunc("POST /api/macros", s.handleSaveMacro)
+	s.mux.HandleFunc("DELETE /api/macros/{id}", s.handleDeleteMacro)
 	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
 	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
 	s.mux.HandleFunc("POST /api/gcode/inspect", s.handleInspectGCode)
@@ -127,8 +134,19 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/machine/realtime", s.handleRealtime)
 	s.mux.HandleFunc("POST /api/machine/jog", s.handleJog)
 	s.mux.HandleFunc("POST /api/machine/probe-z", s.handleProbeZ)
+	s.mux.HandleFunc("POST /api/machine/probe-corner", s.handleProbeCorner)
+	s.mux.HandleFunc("POST /api/machine/probe-bore", s.handleProbeBore)
+	s.mux.HandleFunc("POST /api/machine/trace-outline", s.handleTraceOutline)
+	s.mux.HandleFunc("POST /api/heightmap/probe", s.handleHeightMapProbe)
+	s.mux.HandleFunc("GET /api/heightmap", s.handleHeightMapGet)
+	s.mux.HandleFunc("POST /api/heightmap/import", s.handleHeightMapImport)
+	s.mux.HandleFunc("GET /api/heightmap/export", s.handleHeightMapExport)
+	s.mux.HandleFunc("POST /api/heightmap/apply", s.handleHeightMapApply)
+	s.mux.HandleFunc("DELETE /api/heightmap", s.handleHeightMapDelete)
 	s.mux.HandleFunc("POST /api/machine/go-xy-zero", s.handleGoXYZero)
 	s.mux.HandleFunc("POST /api/machine/toolchange/resume", s.handleResumeToolChange)
+	s.mux.HandleFunc("POST /api/machine/toolchange/rezero", s.handleReZeroToolChange)
+	s.mux.HandleFunc("POST /api/machine/mdi", s.handleMDI)
 	s.mux.HandleFunc("POST /api/machine/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/machine/settings", s.handleGetMachineSettings)
 	s.mux.HandleFunc("PUT /api/machine/settings", s.handlePutMachineSettings)
@@ -511,6 +529,34 @@ func (s *Server) handleRealtime(w http.ResponseWriter, r *http.Request) {
 		return
 	case "?", "!", "~":
 		b = req.Cmd[0]
+	case "jog-cancel":
+		b = controller.CmdJogCancel
+	case "feed-reset":
+		b = controller.CmdFeedReset
+	case "feed+10":
+		b = controller.CmdFeedCoarseInc
+	case "feed-10":
+		b = controller.CmdFeedCoarseDec
+	case "feed+1":
+		b = controller.CmdFeedFineInc
+	case "feed-1":
+		b = controller.CmdFeedFineDec
+	case "rapid-100":
+		b = controller.CmdRapidReset
+	case "rapid-50":
+		b = controller.CmdRapid50
+	case "rapid-25":
+		b = controller.CmdRapid25
+	case "spindle-reset":
+		b = controller.CmdSpindleReset
+	case "spindle+10":
+		b = controller.CmdSpindleCoarseInc
+	case "spindle-10":
+		b = controller.CmdSpindleCoarseDec
+	case "spindle+1":
+		b = controller.CmdSpindleFineInc
+	case "spindle-1":
+		b = controller.CmdSpindleFineDec
 	default:
 		writeErr(w, http.StatusBadRequest, "unsupported realtime command")
 		return
@@ -711,6 +757,180 @@ func (s *Server) handleProbeZ(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"probed": pos})
 }
 
+func (s *Server) handleProbeCorner(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                       `json:"sessionId"`
+		Config    controller.ProbeCornerConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	pos, err := ctrl.ProbeCorner(r.Context(), req.SessionID, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"probed": pos})
+}
+
+func (s *Server) handleProbeBore(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                     `json:"sessionId"`
+		Config    controller.ProbeBoreConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	res, err := ctrl.ProbeBoreCenter(r.Context(), req.SessionID, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) handleTraceOutline(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                        `json:"sessionId"`
+		Config    controller.TraceOutlineConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := ctrl.TraceOutline(r.Context(), req.SessionID, req.Config); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleHeightMapProbe(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                          `json:"sessionId"`
+		Config    controller.HeightMapProbeConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	grid, err := ctrl.ProbeHeightMap(r.Context(), req.SessionID, req.Config, func(done, total int) {
+		s.broadcastJSON(map[string]any{
+			"type":  "heightmap_progress",
+			"done":  done,
+			"total": total,
+		})
+	})
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.Lock()
+	s.heightMap = grid
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"grid": grid})
+}
+
+func (s *Server) handleHeightMapGet(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	grid := s.heightMap
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"grid": grid})
+}
+
+func (s *Server) handleHeightMapImport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		XYZ string `json:"xyz"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	grid, err := heightmap.ParseXYZ([]byte(req.XYZ))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.mu.Lock()
+	s.heightMap = grid
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"grid": grid})
+}
+
+func (s *Server) handleHeightMapExport(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	grid := s.heightMap
+	s.mu.Unlock()
+	if grid == nil {
+		writeErr(w, http.StatusNotFound, "no height-map loaded")
+		return
+	}
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Content-Disposition", `attachment; filename="heightmap.xyz"`)
+	_, _ = w.Write(grid.FormatXYZ())
+}
+
+func (s *Server) handleHeightMapApply(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	grid := s.heightMap
+	s.mu.Unlock()
+	if grid == nil {
+		writeErr(w, http.StatusBadRequest, "no height-map loaded")
+		return
+	}
+	var req struct {
+		GCode        string  `json:"gcode"`
+		SegmentMaxMM float64 `json:"segmentMaxMm"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	leveled, err := heightmap.ApplyToGCode(req.GCode, grid, req.SegmentMaxMM)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prog, err := gcode.Parse(strings.NewReader(leveled))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gcode":   leveled,
+		"program": prog,
+	})
+}
+
+func (s *Server) handleHeightMapDelete(w http.ResponseWriter, _ *http.Request) {
+	s.mu.Lock()
+	s.heightMap = nil
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
 func (s *Server) handleGoXYZero(w http.ResponseWriter, r *http.Request) {
 	ctrl := s.activeController()
 	if ctrl == nil {
@@ -750,6 +970,59 @@ func (s *Server) handleResumeToolChange(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"resumed": true})
+}
+
+func (s *Server) handleReZeroToolChange(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID  string                 `json:"sessionId"`
+		Config     controller.ProbeZConfig `json:"config"`
+		SafeZ      float64                `json:"safeZ"`
+		SavedXY    machine.Axes           `json:"savedXY"`
+		SpindleRPM float64                `json:"spindleRpm"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.SafeZ <= 0 {
+		req.SafeZ = 15
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
+	defer cancel()
+	if err := ctrl.CompleteToolChangeReZero(ctx, req.SessionID, req.Config, req.SafeZ, req.SavedXY, req.SpindleRPM); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resumed": true})
+}
+
+func (s *Server) handleMDI(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+		Command   string `json:"command"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.Command) == "" {
+		writeErr(w, http.StatusBadRequest, "sessionId and command are required")
+		return
+	}
+	lines := strings.Split(req.Command, "\n")
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := ctrl.StreamLines(ctx, req.SessionID, lines); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *Server) handleListProfiles(w http.ResponseWriter, _ *http.Request) {
@@ -832,6 +1105,49 @@ func (s *Server) handleDeleteTool(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	if err := s.cfg.Tools.Delete(id); err != nil {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleListMacros(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.Macros == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"macros": []macro.Macro{}})
+		return
+	}
+	list, err := s.cfg.Macros.List()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"macros": list})
+}
+
+func (s *Server) handleSaveMacro(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Macros == nil {
+		writeErr(w, http.StatusNotImplemented, "macro store not configured")
+		return
+	}
+	var m macro.Macro
+	if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := s.cfg.Macros.Save(m); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"macro": m})
+}
+
+func (s *Server) handleDeleteMacro(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Macros == nil {
+		writeErr(w, http.StatusNotImplemented, "macro store not configured")
+		return
+	}
+	id := r.PathValue("id")
+	if err := s.cfg.Macros.Delete(id); err != nil {
 		writeErr(w, http.StatusNotFound, err.Error())
 		return
 	}
@@ -1136,7 +1452,11 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) broadcastEvent(ev controller.Event) {
-	payload, err := json.Marshal(ev)
+	s.broadcastJSON(ev)
+}
+
+func (s *Server) broadcastJSON(v any) {
+	payload, err := json.Marshal(v)
 	if err != nil {
 		return
 	}

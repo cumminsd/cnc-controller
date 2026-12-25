@@ -12,6 +12,7 @@ import (
 	"github.com/cumminsd/cnc-controller/frontend"
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
+	"github.com/cumminsd/cnc-controller/internal/macro"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/server"
 	"github.com/cumminsd/cnc-controller/internal/tool"
@@ -63,6 +64,15 @@ func main() {
 		log.Fatalf("failed to initialize tool library store: %v", err)
 	}
 
+	macrosPath, err := config.UserConfigPath("macros.json")
+	if err != nil {
+		log.Fatalf("failed to resolve macros path: %v", err)
+	}
+	macrosStore, err := macro.NewFileStore(macrosPath)
+	if err != nil {
+		log.Fatalf("failed to initialize macro store: %v", err)
+	}
+
 	var (
 		srv *server.Server
 		app *application.App
@@ -88,6 +98,7 @@ func main() {
 		Settings:   settingsStore,
 		Profiles:   profiles,
 		Tools:      toolsStore,
+		Macros:     macrosStore,
 		Updater:    up,
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,

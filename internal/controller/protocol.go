@@ -14,6 +14,7 @@ const (
 	CmdFeedHold     byte = '!'
 	CmdCycleStart   byte = '~'
 	CmdSoftReset    byte = 0x18
+	CmdJogCancel    byte = 0x85
 
 	CmdFeedReset     byte = 0x90
 	CmdFeedCoarseInc byte = 0x91
@@ -28,6 +29,8 @@ const (
 	CmdSpindleReset     byte = 0x99
 	CmdSpindleCoarseInc byte = 0x9A
 	CmdSpindleCoarseDec byte = 0x9B
+	CmdSpindleFineInc   byte = 0x9C
+	CmdSpindleFineDec   byte = 0x9D
 )
 
 // StatusReport represents a parsed GRBL/grblHAL `<...>` status line.
@@ -42,6 +45,10 @@ type StatusReport struct {
 	FeedRate   float64
 	SpindleRPM float64
 	Pins       string
+	HasOv      bool
+	FeedOv     int
+	RapidOv    int
+	SpindleOv  int
 }
 
 // ParseStatusReport parses a GRBL/grblHAL `<State|MPos:...|FS:...>` status report.
@@ -102,6 +109,19 @@ func ParseStatusReport(line string) (StatusReport, error) {
 			}
 		case "Pn":
 			rep.Pins = strings.TrimSpace(v)
+		case "Ov":
+			parts := strings.Split(v, ",")
+			if len(parts) == 3 {
+				fOv, err1 := strconv.Atoi(strings.TrimSpace(parts[0]))
+				rOv, err2 := strconv.Atoi(strings.TrimSpace(parts[1]))
+				sOv, err3 := strconv.Atoi(strings.TrimSpace(parts[2]))
+				if err1 == nil && err2 == nil && err3 == nil {
+					rep.HasOv = true
+					rep.FeedOv = fOv
+					rep.RapidOv = rOv
+					rep.SpindleOv = sOv
+				}
+			}
 		}
 	}
 	return rep, nil

@@ -40,6 +40,16 @@ export interface SimResult {
   totalDurationSec: number;
 }
 
+export interface HeightMapGrid {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  cols: number;
+  rows: number;
+  z: number[][];
+}
+
 export class Viewport3D {
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -50,6 +60,7 @@ export class Viewport3D {
   private pathGroup = new THREE.Group();
   private doneGroup = new THREE.Group();
   private workAreaGroup = new THREE.Group();
+  private heightMapGroup = new THREE.Group();
   private spindleMesh: THREE.Mesh;
 
   private rapidMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
@@ -60,6 +71,8 @@ export class Viewport3D {
   private currentDoneLine = 0;
   private maxStreamedLine = 0;
   private actualPolyCursor = 0;
+  private workCenter = { x: 150, y: 150, z: 0 };
+  private workMaxDim = 300;
 
   private timeline: TimelineSeg[] = [];
   private timelineTotalSec = 0;
@@ -111,6 +124,7 @@ export class Viewport3D {
     );
     this.scene.add(
       this.workAreaGroup,
+      this.heightMapGroup,
       this.stockGroup,
       this.rapidGroup,
       this.pathGroup,
@@ -346,13 +360,35 @@ export class Viewport3D {
     yGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.1, 0, axisLen, 0.1], 3));
     this.workAreaGroup.add(new THREE.LineSegments(yGeo, new THREE.LineBasicMaterial({ color: 0x22c55e })));
 
+    const cx = (minX + maxX) / 2;
+    const cy = (minY + maxY) / 2;
+    this.workCenter = { x: cx, y: cy, z: 0 };
+    this.workMaxDim = maxDim;
+
     if (!this.lastSim) {
-      const cx = (minX + maxX) / 2;
-      const cy = (minY + maxY) / 2;
-      this.controls.target.set(cx, cy, 0);
-      this.camera.position.set(cx, minY - maxDim * 0.9, maxDim * 0.85);
-      this.controls.update();
+      this.setCameraPreset('iso');
     }
+  }
+
+  setCameraPreset(preset: 'iso' | 'top' | 'front' | 'left'): void {
+    const { x: cx, y: cy, z: cz } = this.workCenter;
+    const d = Math.max(120, this.workMaxDim);
+    this.controls.target.set(cx, cy, cz);
+    switch (preset) {
+      case 'top':
+        this.camera.position.set(cx, cy - 0.01, d * 1.25);
+        break;
+      case 'front':
+        this.camera.position.set(cx, cy - d * 1.25, d * 0.15);
+        break;
+      case 'left':
+        this.camera.position.set(cx - d * 1.25, cy, d * 0.15);
+        break;
+      default:
+        this.camera.position.set(cx, cy - d * 0.9, d * 0.85);
+        break;
+    }
+    this.controls.update();
   }
 
   private disposeGroup(group: THREE.Group, disposeMaterial: boolean): void {
@@ -535,5 +571,58 @@ export class Viewport3D {
 
     this.controls.target.set(stock.widthX / 2, stock.depthY / 2, 0);
     this.controls.update();
+  }
+
+  public setHeightMap(grid: HeightMapGrid | null) {
+    this.disposeGroup(this.heightMapGroup, true);
+    if (!grid || grid.cols < 2 || grid.rows < 2 || !grid.z || grid.z.length < grid.rows) {
+      return;
+    }
+    const width = Math.max(1, grid.maxX - grid.minX);
+    const depth = Math.max(1, grid.maxY - grid.minY);
+    const geo = new THREE.PlaneGeometry(width, depth, grid.cols - 1, grid.rows - 1);
+    const pos = geo.attributes.position;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let r = 0; r < grid.rows; r++) {
+      for (let c = 0; c < grid.cols; c++) {
+        const zv = grid.z[r]?.[c] ?? 0;
+        if (zv < minZ) minZ = zv;
+        if (zv > maxZ) maxZ = zv;
+      }
+    }
+    const span = Math.max(0.001, maxZ - minZ);
+    const colors = new Float32Array(grid.rows * grid.cols * 3);
+    for (let r = 0; r < grid.rows; r++) {
+      for (let c = 0; c < grid.cols; c++) {
+        const zv = grid.z[r]?.[c] ?? 0;
+        const vIdx = (grid.rows - 1 - r) * grid.cols + c;
+        pos.setZ(vIdx, zv);
+        const t = (zv - minZ) / span; // 0 = low (blue), 0.5 = mid (green), 1 = high (red)
+        const cr = t > 0.5 ? (t - 0.5) * 2 : 0;
+        const cg = 1 - Math.abs(t - 0.5) * 2;
+        const cb = t < 0.5 ? (0.5 - t) * 2 : 0;
+        colors[vIdx * 3] = cr;
+        colors[vIdx * 3 + 1] = cg;
+        colors[vIdx * 3 + 2] = cb;
+      }
+    }
+    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+    geo.translate(grid.minX + width / 2, grid.minY + depth / 2, 0.05);
+    geo.computeVertexNormals();
+
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.65,
+      side: THREE.DoubleSide,
+    });
+    const wire = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      wireframe: true,
+      transparent: true,
+      opacity: 0.25,
+    });
+    this.heightMapGroup.add(new THREE.Mesh(geo, mat), new THREE.Mesh(geo, wire));
   }
 }

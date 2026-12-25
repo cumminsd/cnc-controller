@@ -29,6 +29,7 @@ type fakeGrblTransport struct {
 	injectError  map[string]string
 	injectAlarm  map[string]int
 	probeReply   string
+	probeHandler func(cmd string) string
 	sentCommands []string
 	closed       bool
 }
@@ -106,8 +107,14 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 					f.mu.Unlock()
 					return
 				}
-				if strings.HasPrefix(cmd, "G38.2") && f.probeReply != "" {
-					_, _ = f.outPipeW.Write([]byte(f.probeReply + "\n"))
+				if strings.HasPrefix(cmd, "G38.2") {
+					reply := f.probeReply
+					if f.probeHandler != nil {
+						reply = f.probeHandler(cmd)
+					}
+					if reply != "" {
+						_, _ = f.outPipeW.Write([]byte(reply + "\n"))
+					}
 				}
 				_, _ = f.outPipeW.Write([]byte("ok\n"))
 				f.mu.Unlock()

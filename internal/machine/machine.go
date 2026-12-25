@@ -141,5 +141,8 @@ type State struct {
 	HeadType   ToolHeadType `json:"headType"`
 	ToolNumber int          `json:"toolNumber"`
 	Pins       string       `json:"pins,omitempty"`
+	FeedOv     int          `json:"feedOv,omitempty"`
+	RapidOv    int          `json:"rapidOv,omitempty"`
+	SpindleOv  int          `json:"spindleOv,omitempty"`
 	AlarmCode  int          `json:"alarmCode,omitempty"`
 }

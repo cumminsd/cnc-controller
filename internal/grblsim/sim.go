@@ -55,6 +55,9 @@ type Simulator struct {
 	settings    map[int]float64
 	queue       []moveCmd
 	hold        bool
+	feedOv      int
+	rapidOv     int
+	spindleOv   int
 	plannerCond *sync.Cond
 }
 
@@ -81,6 +84,9 @@ func New(cfg Config) *Simulator {
 		plane:     gcode.PlaneXY,
 		absolute:  true,
 		unitScale: 1.0,
+		feedOv:    100,
+		rapidOv:   100,
+		spindleOv: 100,
 		settings: map[int]float64{
 			0:   10,
 			1:   25,
@@ -188,7 +194,11 @@ func (s *Simulator) stepMotion(dt time.Duration) {
 		s.status = machine.StatusRun
 	}
 
-	stepMax := (cur.feedMMMin / 60.0) * dt.Seconds() * (s.cfg.SpeedPct / 100.0)
+	ovScale := float64(s.feedOv) / 100.0
+	if cur.feedMMMin >= s.cfg.RapidMMPerMin && !cur.isJog {
+		ovScale = float64(s.rapidOv) / 100.0
+	}
+	stepMax := (cur.feedMMMin / 60.0) * dt.Seconds() * (s.cfg.SpeedPct / 100.0) * ovScale
 	dist := s.mpos.Distance3D(cur.target)
 	if dist <= stepMax || stepMax <= 0 {
 		s.mpos = cur.target
@@ -297,6 +307,41 @@ func (s *Simulator) handleConn(ctx context.Context, conn net.Conn) {
 					s.hold = false
 					s.mu.Unlock()
 					s.logf("RX '~' (Cycle Start / Resume)")
+				case controller.CmdJogCancel:
+					s.mu.Lock()
+					if s.status == machine.StatusJog || (len(s.queue) > 0 && s.queue[0].isJog) {
+						s.queue = nil
+						s.status = machine.StatusIdle
+						s.plannerCond.Broadcast()
+					}
+					s.mu.Unlock()
+					s.logf("RX 0x85 (Jog Cancel)")
+				case controller.CmdFeedReset:
+					s.setOverrides(100, -1, -1)
+				case controller.CmdFeedCoarseInc:
+					s.adjustOverride(&s.feedOv, 10, 10, 200)
+				case controller.CmdFeedCoarseDec:
+					s.adjustOverride(&s.feedOv, -10, 10, 200)
+				case controller.CmdFeedFineInc:
+					s.adjustOverride(&s.feedOv, 1, 10, 200)
+				case controller.CmdFeedFineDec:
+					s.adjustOverride(&s.feedOv, -1, 10, 200)
+				case controller.CmdRapidReset:
+					s.setOverrides(-1, 100, -1)
+				case controller.CmdRapid50:
+					s.setOverrides(-1, 50, -1)
+				case controller.CmdRapid25:
+					s.setOverrides(-1, 25, -1)
+				case controller.CmdSpindleReset:
+					s.setOverrides(-1, -1, 100)
+				case controller.CmdSpindleCoarseInc:
+					s.adjustOverride(&s.spindleOv, 10, 10, 200)
+				case controller.CmdSpindleCoarseDec:
+					s.adjustOverride(&s.spindleOv, -10, 10, 200)
+				case controller.CmdSpindleFineInc:
+					s.adjustOverride(&s.spindleOv, 1, 10, 200)
+				case controller.CmdSpindleFineDec:
+					s.adjustOverride(&s.spindleOv, -1, 10, 200)
 				case controller.CmdSoftReset:
 					s.mu.Lock()
 					s.queue = nil
@@ -356,26 +401,55 @@ func (s *Simulator) limitPinsLocked() string {
 	return pins.String()
 }
 
+func (s *Simulator) setOverrides(feed, rapid, spindle int) {
+	s.mu.Lock()
+	if feed > 0 {
+		s.feedOv = feed
+	}
+	if rapid > 0 {
+		s.rapidOv = rapid
+	}
+	if spindle > 0 {
+		s.spindleOv = spindle
+	}
+	s.mu.Unlock()
+}
+
+func (s *Simulator) adjustOverride(target *int, delta, minV, maxV int) {
+	s.mu.Lock()
+	next := *target + delta
+	if next < minV {
+		next = minV
+	}
+	if next > maxV {
+		next = maxV
+	}
+	*target = next
+	s.mu.Unlock()
+}
+
 func (s *Simulator) formatStatus() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	pn := s.limitPinsLocked()
 	if pn != "" {
 		return fmt.Sprintf(
-			"<%s|MPos:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f|Pn:%s>",
+			"<%s|MPos:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f|Ov:%d,%d,%d|Pn:%s>",
 			s.status,
 			s.mpos.X, s.mpos.Y, s.mpos.Z, s.mpos.A, s.mpos.B, s.mpos.C,
 			s.feedMMMin, s.spindleRPM,
 			s.wco.X, s.wco.Y, s.wco.Z,
+			s.feedOv, s.rapidOv, s.spindleOv,
 			pn,
 		)
 	}
 	return fmt.Sprintf(
-		"<%s|MPos:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f>",
+		"<%s|MPos:%.3f,%.3f,%.3f,%.3f,%.3f,%.3f|FS:%.0f,%.0f|WCO:%.3f,%.3f,%.3f|Ov:%d,%d,%d>",
 		s.status,
 		s.mpos.X, s.mpos.Y, s.mpos.Z, s.mpos.A, s.mpos.B, s.mpos.C,
 		s.feedMMMin, s.spindleRPM,
 		s.wco.X, s.wco.Y, s.wco.Z,
+		s.feedOv, s.rapidOv, s.spindleOv,
 	)
 }
 
@@ -575,6 +649,24 @@ func (s *Simulator) execGCode(line string, isJog bool) string {
 
 	if isProbe {
 		s.queue = nil
+		if hasX && !hasZ {
+			startX := s.mpos.X
+			endX := startX + xV
+			if localAbs {
+				endX = xV + s.wco.X
+			}
+			s.mpos.X = startX + (endX-startX)*0.4
+			return fmt.Sprintf("[PRB:%.3f,%.3f,%.3f:1]\nok\n", s.mpos.X, s.mpos.Y, s.mpos.Z)
+		}
+		if hasY && !hasZ {
+			startY := s.mpos.Y
+			endY := startY + yV
+			if localAbs {
+				endY = yV + s.wco.Y
+			}
+			s.mpos.Y = startY + (endY-startY)*0.4
+			return fmt.Sprintf("[PRB:%.3f,%.3f,%.3f:1]\nok\n", s.mpos.X, s.mpos.Y, s.mpos.Z)
+		}
 		startZ := s.mpos.Z
 		endZ := startZ + zV
 		if localAbs {
