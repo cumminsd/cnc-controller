@@ -3,16 +3,6 @@ import { Viewport3D, SimResult } from './viewer';
 
 const sessionId = `ui-${Math.random().toString(36).slice(2, 10)}`;
 
-const sampleGcode = `G21 G90 G17
-G0 X10 Y10 Z5
-G1 Z-2.5 F250
-G1 X90 Y10 F800
-G1 X90 Y90
-G1 X10 Y90
-G1 X10 Y10
-G0 Z5
-G2 X50 Y50 I20 J20 F600`;
-
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="topbar">
@@ -27,6 +17,7 @@ app.innerHTML = `
       <span id="version-badge" style="color:var(--text-muted);"></span>
     </div>
     <div class="safety">
+      <button id="btn-remote-qr" class="btn btn-icon" title="Mobile Remote &amp; Stream Deck Pairing">📱 Remote</button>
       <button id="btn-update" class="btn btn-icon" title="Check for OTA Updates">↻ Update</button>
       <button id="btn-theme" class="btn btn-icon" title="Toggle Dark/Light Theme">☀ Light</button>
     </div>
@@ -128,6 +119,8 @@ app.innerHTML = `
           <button class="btn btn-icon wiz-tab" data-wiz="squaring">XY Squaring</button>
           <button class="btn btn-icon wiz-tab" data-wiz="leveler">Auto-Leveler</button>
           <button class="btn btn-icon wiz-tab" data-wiz="postproc">Tile / Backlash</button>
+          <button class="btn btn-icon wiz-tab" data-wiz="rotary">Rotary (A)</button>
+          <button class="btn btn-icon wiz-tab" data-wiz="stats">Stats / Diag</button>
         </div>
 
         <div id="wiz-pane-surfacing" style="display:flex; flex-direction:column; gap:8px;">
@@ -243,6 +236,45 @@ app.innerHTML = `
           <button id="btn-backlash-apply" class="btn btn-resume">Apply Backlash to Run G-Code</button>
           <div id="postproc-status" style="font-size:12px; color:var(--text-muted);"></div>
         </div>
+
+        <div id="wiz-pane-rotary" style="display:none; flex-direction:column; gap:8px;">
+          <strong>4th-Axis Rotary Surfacing (G93)</strong>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Length X (mm) <input id="rot-len" type="number" step="10" value="120" /></label>
+            <label class="cfg-field">Tool Diam (mm) <input id="rot-tool" type="number" step="0.5" value="6.35" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Start Diam (mm) <input id="rot-startd" type="number" step="1" value="54" /></label>
+            <label class="cfg-field">Target Diam (mm) <input id="rot-targetd" type="number" step="1" value="50" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Stepdown (mm) <input id="rot-stepdown" type="number" step="0.5" value="2" /></label>
+            <label class="cfg-field">Stepover (mm) <input id="rot-stepover" type="number" step="0.5" value="4" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Feed (mm/min) <input id="rot-feed" type="number" step="50" value="800" /></label>
+            <label class="cfg-field">RPM <input id="rot-rpm" type="number" step="500" value="14000" /></label>
+          </div>
+          <button id="btn-rot-gen" class="btn btn-primary">Generate G93 Rotary Pass</button>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-rot-sim" class="btn" style="flex:1;">→ Simulate</button>
+            <button id="btn-rot-run" class="btn btn-resume" style="flex:1;">→ Run</button>
+          </div>
+        </div>
+
+        <div id="wiz-pane-stats" style="display:none; flex-direction:column; gap:8px;">
+          <strong>Machine Stats &amp; Diagnostics</strong>
+          <div id="stats-summary" style="font-size:12px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">Loading stats...</div>
+          <div style="display:flex; gap:6px;">
+            <button id="btn-stats-refresh" class="btn" style="flex:1;">Refresh</button>
+            <button id="btn-diag-export" class="btn btn-primary" style="flex:1;">Export Diagnostics</button>
+          </div>
+          <strong>Maintenance Schedule</strong>
+          <div id="stats-maint-list" style="display:flex; flex-direction:column; gap:4px; font-size:12px;"></div>
+          <strong>Recent Jobs &amp; Alarms</strong>
+          <div id="stats-history-list" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:11px;"></div>
+          <button id="btn-stats-clear" class="btn btn-stop">Clear Job &amp; Alarm History</button>
+        </div>
       </div>
 
       <div data-modes="run" style="display:flex; flex-direction:column; gap:8px;">
@@ -355,7 +387,7 @@ app.innerHTML = `
           <button class="btn" data-cam-vp="sim" data-cam-preset="iso">Iso</button>
         </div>
       </div>
-      <textarea id="sim-gcode" rows="4" spellcheck="false">${sampleGcode}</textarea>
+      <textarea id="sim-gcode" rows="4" spellcheck="false" placeholder="Load a G-code file or send a job from Design / Wizards..."></textarea>
       <input id="sim-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
       <div class="action-bar">
         <button id="btn-load-gcode-sim" class="btn">Load G-Code</button>
@@ -528,6 +560,13 @@ app.innerHTML = `
           <button class="btn" data-jog="0,-1,0">Y-</button>
           <button class="btn" data-jog="0,0,-1">Z-</button>
         </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <button class="btn" data-jog-a="-1" style="flex:1;">A- (15°)</button>
+          <button class="btn" data-jog-a="1" style="flex:1;">A+ (15°)</button>
+          <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; cursor:pointer; width:auto;" title="Poll USB/Bluetooth Gamepad for XYZA Jogging">
+            <input id="chk-gamepad" type="checkbox" style="width:auto;" /> Gamepad
+          </label>
+        </div>
         <div class="step-row">
           <button class="btn step-btn" data-step="0.1">0.1 mm</button>
           <button class="btn step-btn active" data-step="1">1 mm</button>
@@ -536,6 +575,7 @@ app.innerHTML = `
         <div style="display:flex; gap:8px;">
           <button id="btn-probe-z" class="btn" style="flex:1;">Probe…</button>
           <button id="btn-resume-m6" class="btn" style="flex:1;">Resume M6</button>
+          <button id="btn-sd-list" class="btn" title="Query grblHAL SD Card Files ($F)">SD ($F)</button>
         </div>
 
         <hr style="border-color:var(--border); width:100%; margin:2px 0;">
@@ -677,6 +717,7 @@ app.innerHTML = `
           <button class="btn btn-icon probe-tab active" data-ptab="z">Z Touch Plate</button>
           <button class="btn btn-icon probe-tab" data-ptab="corner">XYZ Corner</button>
           <button class="btn btn-icon probe-tab" data-ptab="bore">Hole / Bore Center</button>
+          <button class="btn btn-icon probe-tab" data-ptab="rotary">Rotary Center</button>
         </div>
 
         <div id="probe-pane-z" style="display:flex; flex-direction:column; gap:8px;">
@@ -725,10 +766,43 @@ app.innerHTML = `
           <button id="btn-run-probe-bore" class="btn btn-primary">Find Bore Center &amp; Zero XY</button>
         </div>
 
+        <div id="probe-pane-rotary" style="display:none; flex-direction:column; gap:8px;">
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Stock Diam (mm) <input id="prb-r-diam" type="number" step="1" value="50" /></label>
+            <label class="cfg-field">Probe Diam (mm) <input id="prb-r-probe" type="number" step="0.1" value="6.35" /></label>
+            <label class="cfg-field">Drop Z (mm) <input id="prb-r-drop" type="number" step="1" value="10" /></label>
+          </div>
+          <button id="btn-run-probe-rotary" class="btn btn-primary">Probe Rotary Y Centerline</button>
+        </div>
+
         <div id="probe-modal-msg" style="font-size:12px; color:var(--text-muted);"></div>
       </div>
       <div class="modal-footer">
         <button id="probe-modal-done" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- REMOTE / STREAM DECK PAIRING MODAL -->
+  <div id="remote-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(500px,100%);">
+      <div class="modal-header">
+        <strong>Mobile Remote &amp; Stream Deck Pairing</strong>
+        <button id="remote-modal-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:auto;">
+        <div style="font-size:12px; color:var(--text-muted);">
+          Open this URL on a phone, tablet, or secondary browser on the same network to control the machine remotely:
+        </div>
+        <div id="remote-url-box" style="padding:10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border); font-family:monospace; font-size:13px; word-break:break-all;">Loading...</div>
+        <div id="remote-qr-svg" style="display:flex; justify-content:center; padding:8px; background:#fff; border-radius:6px; align-self:center;"></div>
+        <div style="font-size:12px; color:var(--text-secondary);">
+          <strong>Stream Deck / Companion HTTP Endpoint:</strong><br/>
+          <code>POST /api/remote/action</code> with <code>{"action":"hold|resume|stop|home|unlock|zero-all|jog-x+|..."}</code>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="remote-modal-done" class="btn">Close</button>
       </div>
     </div>
   </div>
@@ -948,6 +1022,10 @@ function updateControlStates(): void {
   setDisabled('btn-poll', !connected);
   setDisabled('btn-go-xy-zero', !connected || running || held);
   setDisabled('btn-probe-z', !connected || running || held);
+  setDisabled('btn-sd-list', !connected || running || held);
+  document.querySelectorAll<HTMLButtonElement>('[data-jog-a]').forEach((btn) => {
+    btn.disabled = !connected || running || held;
+  });
   setDisabled('btn-trace-outline', !connected || running || held || !runGcode);
   setDisabled('btn-hm-scan', !connected || running || held);
   setDisabled('btn-hm-from-gcode', !runGcode);
@@ -1145,6 +1223,12 @@ function getActiveStock(): { widthX: number; depthY: number; heightZ: number; re
 
 async function parseAndSimulate(play = false): Promise<void> {
   const gcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
+  if (!gcode.trim()) {
+    simViewport.clear();
+    document.getElementById('sim-summary')!.textContent = 'Ready';
+    document.getElementById('sim-bounds-badge')!.textContent = 'No G-code loaded';
+    return;
+  }
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
@@ -1256,7 +1340,7 @@ document.querySelectorAll<HTMLButtonElement>('.probe-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const tab = btn.dataset.ptab!;
     document.querySelectorAll('.probe-tab').forEach((b) => b.classList.toggle('active', b === btn));
-    ['z', 'corner', 'bore'].forEach((p) => {
+    ['z', 'corner', 'bore', 'rotary'].forEach((p) => {
       document.getElementById(`probe-pane-${p}`)!.style.display = p === tab ? 'flex' : 'none';
     });
   });
@@ -3479,9 +3563,12 @@ document.querySelectorAll<HTMLButtonElement>('.wiz-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const wiz = btn.dataset.wiz!;
     document.querySelectorAll('.wiz-tab').forEach((b) => b.classList.toggle('active', b === btn));
-    ['surfacing', 'calibration', 'squaring', 'leveler', 'postproc'].forEach((p) => {
+    ['surfacing', 'calibration', 'squaring', 'leveler', 'postproc', 'rotary', 'stats'].forEach((p) => {
       document.getElementById(`wiz-pane-${p}`)!.style.display = p === wiz ? 'flex' : 'none';
     });
+    if (wiz === 'stats') {
+      void refreshStats();
+    }
     toolsViewport.clear();
     toolsViewport.setHeightMap(null);
     document.getElementById('tools-summary')!.textContent = 'Ready';
@@ -3882,6 +3969,198 @@ document.getElementById('btn-backlash-apply')!.addEventListener('click', async (
   }
 });
 
-setMode('design');
-parseAndSimulate();
+// --- PRIORITY 4: ROTARY, GAMEPAD, REMOTE, SD CARD, STATS & DIAGNOSTICS ---
+document.querySelectorAll<HTMLButtonElement>('[data-jog-a]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const dir = parseFloat(btn.dataset.jogA || '1');
+    postJSON('/api/machine/jog', { sessionId, a: dir * 15, feed: 1200 }).catch((e) => log(e.message));
+  });
+});
+
+document.getElementById('btn-run-probe-rotary')!.addEventListener('click', async () => {
+  const msg = document.getElementById('probe-modal-msg')!;
+  msg.textContent = 'Probing rotary Y centerline...';
+  try {
+    const res = await postJSON('/api/machine/probe-rotary', {
+      sessionId,
+      config: {
+        approxDiamMm: valNum('prb-r-diam', 50),
+        probeDiameterMm: valNum('prb-r-probe', 6.35),
+        dropZ: valNum('prb-r-drop', 10),
+        feedMmPerMin: 100,
+      },
+    });
+    msg.textContent = `Rotary Y centerline zeroed at MPos Y=${res.midY.toFixed(3)}mm.`;
+    log(msg.textContent);
+  } catch (err) {
+    msg.textContent = `Rotary probe error: ${(err as Error).message}`;
+    log(msg.textContent);
+  }
+});
+
+document.getElementById('btn-sd-list')!.addEventListener('click', async () => {
+  try {
+    await fetch('/api/machine/sd');
+    log('Requested grblHAL SD file list ($F) — check console output.');
+  } catch (err) {
+    log(`SD query error: ${(err as Error).message}`);
+  }
+});
+
+// Gamepad polling (10Hz) for XYZA jogging & Hold/Resume
+let gamepadTimer: number | null = null;
+document.getElementById('chk-gamepad')!.addEventListener('change', (ev) => {
+  const on = (ev.target as HTMLInputElement).checked;
+  if (on && gamepadTimer === null) {
+    gamepadTimer = window.setInterval(() => {
+      if (currentMachineStatus !== 'Idle') return;
+      const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+      const pad = pads?.[0];
+      if (!pad) return;
+      const dz = 0.25;
+      const ax = Math.abs(pad.axes[0] || 0) > dz ? pad.axes[0] : 0;
+      const ay = Math.abs(pad.axes[1] || 0) > dz ? -(pad.axes[1] || 0) : 0;
+      const az = Math.abs(pad.axes[3] || 0) > dz ? -(pad.axes[3] || 0) : 0;
+      if (ax !== 0 || ay !== 0 || az !== 0) {
+        void postJSON('/api/machine/jog', {
+          sessionId,
+          x: ax * jogStep,
+          y: ay * jogStep,
+          z: az * jogStep,
+          feed: 1200,
+        }).catch(() => {});
+      }
+      if (pad.buttons[8]?.pressed) {
+        void postJSON('/api/machine/realtime', { sessionId, cmd: 'hold' }).catch(() => {});
+      } else if (pad.buttons[9]?.pressed) {
+        void postJSON('/api/machine/realtime', { sessionId, cmd: 'resume' }).catch(() => {});
+      }
+    }, 120);
+    log('Gamepad jog polling enabled (Left stick: XY, Right stick Y: Z).');
+  } else if (!on && gamepadTimer !== null) {
+    clearInterval(gamepadTimer);
+    gamepadTimer = null;
+    log('Gamepad jog polling disabled.');
+  }
+});
+
+// Remote / Stream Deck Pairing Modal
+const remoteModal = document.getElementById('remote-modal')!;
+document.getElementById('btn-remote-qr')!.addEventListener('click', async () => {
+  remoteModal.classList.add('open');
+  try {
+    const res = await fetch('/api/remote/info');
+    const data = await res.json();
+    const urls = (data.urls as string[]) || [];
+    document.getElementById('remote-url-box')!.innerHTML = urls
+      .map((u) => `<div><a href="${u}" target="_blank" style="color:var(--accent);">${u}</a></div>`)
+      .join('');
+    document.getElementById('remote-qr-svg')!.innerHTML =
+      `<div style="padding:8px 14px; color:#111; font-size:12px; font-weight:600;">Scan / Open: ${data.primaryUrl}</div>`;
+  } catch (err) {
+    document.getElementById('remote-url-box')!.textContent = `Error: ${(err as Error).message}`;
+  }
+});
+['remote-modal-close', 'remote-modal-done'].forEach((id) =>
+  document.getElementById(id)!.addEventListener('click', () => remoteModal.classList.remove('open'))
+);
+
+// Rotary Surfacing Wizard
+document.getElementById('btn-rot-gen')!.addEventListener('click', async () => {
+  try {
+    const res = await postJSON('/api/cam/rotary-surfacing', {
+      config: {
+        lengthXMm: valNum('rot-len', 120),
+        startDiamMm: valNum('rot-startd', 54),
+        targetDiamMm: valNum('rot-targetd', 50),
+        stepdownMm: valNum('rot-stepdown', 2),
+        stepoverMm: valNum('rot-stepover', 4),
+        toolDiamMm: valNum('rot-tool', 6.35),
+        feedMmPerMin: valNum('rot-feed', 800),
+        spindleRpm: valNum('rot-rpm', 14000),
+        safeZ: activeProfile?.safeZ ?? 35,
+      },
+    });
+    (document.getElementById('tools-gcode') as HTMLTextAreaElement).value = res.gcode;
+    toolsViewport.renderSimulation(res.simulation);
+    document.getElementById('tools-summary')!.textContent = `G93 Rotary Surfacing | Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s`;
+    document.getElementById('tools-overlay')!.textContent = 'Rotary Surfacing Ready';
+    log(`Generated G93 rotary surfacing (${res.gcode.split('\n').length} lines)`);
+  } catch (err) {
+    log(`Rotary surfacing error: ${(err as Error).message}`);
+  }
+});
+document.getElementById('btn-rot-sim')!.addEventListener('click', () => {
+  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = gcode;
+  simDirty = true;
+  setMode('sim');
+  parseAndSimulate();
+});
+document.getElementById('btn-rot-run')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  await loadRunGCode(gcode);
+  setMode('run');
+});
+
+// Stats & Diagnostics
+async function refreshStats(): Promise<void> {
+  try {
+    const res = await fetch('/api/stats');
+    const s = await res.json();
+    document.getElementById('stats-summary')!.innerHTML =
+      `Total Jobs: <strong>${s.totalJobs ?? 0}</strong> | Total Run Hours: <strong>${(s.totalRunHours ?? 0).toFixed(2)} hrs</strong>`;
+
+    const maintEl = document.getElementById('stats-maint-list')!;
+    maintEl.innerHTML = '';
+    for (const m of s.maintenance || []) {
+      const dueIn = m.intervalHours - ((s.totalRunHours || 0) - (m.lastResetHours || 0));
+      const row = document.createElement('div');
+      row.className = 'cfg-item';
+      row.innerHTML = `<span>${m.name} (${dueIn <= 0 ? '<strong style="color:#ef4444">DUE</strong>' : `${dueIn.toFixed(1)}h left`})</span>`;
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-icon';
+      btn.textContent = 'Reset';
+      btn.addEventListener('click', async () => {
+        await postJSON('/api/stats/maintenance', { id: m.id });
+        await refreshStats();
+      });
+      row.appendChild(btn);
+      maintEl.appendChild(row);
+    }
+
+    const histEl = document.getElementById('stats-history-list')!;
+    const lines: string[] = [];
+    for (const j of (s.jobs || []).slice(0, 15)) {
+      lines.push(`[Job] ${j.fileName} (${j.status}, ${j.durationSec.toFixed(1)}s)`);
+    }
+    for (const a of (s.alarms || []).slice(0, 15)) {
+      lines.push(`[Alarm:${a.code}] ${a.message}`);
+    }
+    histEl.textContent = lines.length > 0 ? lines.join('\n') : 'No job or alarm history yet.';
+  } catch (err) {
+    log(`Stats load error: ${(err as Error).message}`);
+  }
+}
+
+document.getElementById('btn-stats-refresh')!.addEventListener('click', () => void refreshStats());
+document.getElementById('btn-diag-export')!.addEventListener('click', async () => {
+  try {
+    const res = await fetch('/api/diagnostics/export');
+    const txt = await res.text();
+    downloadFallback('cnc-diagnostics.json', txt);
+    log('Exported cnc-diagnostics.json');
+  } catch (err) {
+    log(`Diagnostics export error: ${(err as Error).message}`);
+  }
+});
+document.getElementById('btn-stats-clear')!.addEventListener('click', async () => {
+  await fetch('/api/stats', { method: 'DELETE' });
+  await refreshStats();
+});
+
+const initialMode = new URLSearchParams(location.search).get('remote') === '1' ? 'run' : 'design';
+setMode(initialMode);
 updateControlStates();

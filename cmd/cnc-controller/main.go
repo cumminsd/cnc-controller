@@ -15,6 +15,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/macro"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/server"
+	"github.com/cumminsd/cnc-controller/internal/stats"
 	"github.com/cumminsd/cnc-controller/internal/tool"
 	"github.com/cumminsd/cnc-controller/internal/updater"
 	"github.com/cumminsd/cnc-controller/internal/version"
@@ -72,6 +73,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to initialize macro store: %v", err)
 	}
+	statsPath, err := config.UserConfigPath("stats.json")
+	if err != nil {
+		log.Fatalf("failed to resolve stats path: %v", err)
+	}
+	statsStore, err := stats.NewFileStore(statsPath)
+	if err != nil {
+		log.Fatalf("failed to initialize stats store: %v", err)
+	}
 
 	var (
 		srv *server.Server
@@ -99,6 +108,7 @@ func main() {
 		Profiles:   profiles,
 		Tools:      toolsStore,
 		Macros:     macrosStore,
+		Stats:      statsStore,
 		Updater:    up,
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,

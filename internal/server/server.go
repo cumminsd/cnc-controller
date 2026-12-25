@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -30,6 +31,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
+	"github.com/cumminsd/cnc-controller/internal/stats"
 	"github.com/cumminsd/cnc-controller/internal/tool"
 	"github.com/cumminsd/cnc-controller/internal/updater"
 )
@@ -64,6 +66,7 @@ type Config struct {
 	Profiles       profile.Store
 	Tools          tool.Store
 	Macros         macro.Store
+	Stats          stats.Store
 	Updater        *updater.Updater
 	ListPorts      func() ([]string, error)
 	DialSerial     func(port string, baud int) (controller.Transport, error)
@@ -77,11 +80,12 @@ type Server struct {
 	cfg Config
 	mux *http.ServeMux
 
-	mu        sync.Mutex
-	ctrl      *controller.Controller
-	transport controller.Transport
-	cancel     context.CancelFunc
-	heightMap  *heightmap.Grid
+	mu              sync.Mutex
+	ctrl            *controller.Controller
+	transport       controller.Transport
+	cancel          context.CancelFunc
+	activeSessionID string
+	heightMap       *heightmap.Grid
 	loadedMesh *mesh3d.Mesh
 
 	wsMu    sync.Mutex
@@ -160,6 +164,16 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("GET /api/machine/settings", s.handleGetMachineSettings)
 	s.mux.HandleFunc("PUT /api/machine/settings", s.handlePutMachineSettings)
 	s.mux.HandleFunc("POST /api/machine/detect-limits", s.handleDetectLimits)
+	s.mux.HandleFunc("POST /api/machine/probe-rotary", s.handleProbeRotary)
+	s.mux.HandleFunc("POST /api/cam/rotary-surfacing", s.handleRotarySurfacing)
+	s.mux.HandleFunc("GET /api/stats", s.handleGetStats)
+	s.mux.HandleFunc("POST /api/stats/maintenance", s.handleResetMaintenance)
+	s.mux.HandleFunc("DELETE /api/stats", s.handleClearStats)
+	s.mux.HandleFunc("GET /api/diagnostics/export", s.handleDiagnosticsExport)
+	s.mux.HandleFunc("GET /api/remote/info", s.handleRemoteInfo)
+	s.mux.HandleFunc("POST /api/remote/action", s.handleRemoteAction)
+	s.mux.HandleFunc("GET /api/machine/sd", s.handleSDList)
+	s.mux.HandleFunc("POST /api/machine/sd/run", s.handleSDRun)
 	s.mux.HandleFunc("POST /api/files/open", s.handleFileOpen)
 	s.mux.HandleFunc("POST /api/files/save", s.handleFileSave)
 	s.mux.HandleFunc("GET /ws", s.handleWS)
@@ -408,6 +422,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	s.ctrl = ctrl
 	s.transport = tr
 	s.cancel = cancel
+	s.activeSessionID = req.SessionID
 	s.mu.Unlock()
 
 	if s.cfg.Settings != nil {
@@ -614,6 +629,7 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	}
 	var req struct {
 		SessionID string   `json:"sessionId"`
+		FileName  string   `json:"fileName"`
 		Lines     []string `json:"lines"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Lines) == 0 {
@@ -621,8 +637,25 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	go func() {
-		if err := ctrl.StreamLines(context.Background(), req.SessionID, req.Lines); err != nil {
+		started := time.Now()
+		err := ctrl.StreamLines(context.Background(), req.SessionID, req.Lines)
+		dur := time.Since(started).Seconds()
+		status := "completed"
+		if err != nil {
+			status = "aborted"
 			s.broadcastEvent(controller.Event{Type: controller.EventError, Message: err.Error()})
+		}
+		if s.cfg.Stats != nil {
+			fname := req.FileName
+			if fname == "" {
+				fname = "stream-job.nc"
+			}
+			_ = s.cfg.Stats.RecordJob(stats.JobEntry{
+				FileName:    fname,
+				Lines:       len(req.Lines),
+				DurationSec: dur,
+				Status:      status,
+			})
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
@@ -1666,6 +1699,12 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) broadcastEvent(ev controller.Event) {
+	if s.cfg.Stats != nil && ev.Type == controller.EventAlarm {
+		_ = s.cfg.Stats.RecordAlarm(stats.AlarmEntry{
+			Code:    ev.Code,
+			Message: ev.Message,
+		})
+	}
 	s.broadcastJSON(ev)
 }
 
@@ -1696,4 +1735,278 @@ func writeJSON(w http.ResponseWriter, code int, v any) {
 
 func writeErr(w http.ResponseWriter, code int, msg string) {
 	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func (s *Server) handleProbeRotary(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string                       `json:"sessionId"`
+		Config    controller.ProbeRotaryConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	midY, err := ctrl.ProbeRotaryCenterline(r.Context(), req.SessionID, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"midY": midY})
+}
+
+func (s *Server) handleRotarySurfacing(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Config     cam.RotarySurfacingConfig `json:"config"`
+		SourcePath string                    `json:"sourcePath"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	nc, err := cam.GenerateRotarySurfacing(req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	nc = gcode.FormatHeader(s.cfg.Version, req.SourcePath) + nc
+	prog, err := gcode.Parse(strings.NewReader(nc))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	stock := sim.Stock{
+		WidthX:       mathMax(20, req.Config.LengthXMM),
+		DepthY:       mathMax(20, req.Config.StartDiamMM),
+		HeightZ:      mathMax(10, req.Config.StartDiamMM*0.5+5),
+		ResolutionMM: 1.0,
+	}
+	simRes, err := sim.Simulate(prog, stock, mathMax(1, req.Config.ToolDiamMM*0.5))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gcode":      nc,
+		"program":    prog,
+		"simulation": simRes,
+	})
+}
+
+func (s *Server) handleGetStats(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.Stats == nil {
+		writeJSON(w, http.StatusOK, stats.Snapshot{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Stats.Snapshot())
+}
+
+func (s *Server) handleResetMaintenance(w http.ResponseWriter, r *http.Request) {
+	if s.cfg.Stats == nil {
+		writeErr(w, http.StatusNotImplemented, "stats store unavailable")
+		return
+	}
+	var req struct {
+		ID string `json:"id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		writeErr(w, http.StatusBadRequest, "id is required")
+		return
+	}
+	if err := s.cfg.Stats.ResetMaintenance(req.ID); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Stats.Snapshot())
+}
+
+func (s *Server) handleClearStats(w http.ResponseWriter, _ *http.Request) {
+	if s.cfg.Stats == nil {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+		return
+	}
+	if err := s.cfg.Stats.Clear(); err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, s.cfg.Stats.Snapshot())
+}
+
+func (s *Server) handleDiagnosticsExport(w http.ResponseWriter, r *http.Request) {
+	bundle := map[string]any{
+		"exportedAt": time.Now().UTC(),
+		"version":    s.cfg.Version,
+		"connected":  s.activeController() != nil,
+	}
+	if ctrl := s.activeController(); ctrl != nil {
+		bundle["machineState"] = ctrl.State()
+		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+		if raw, err := ctrl.QuerySettings(ctx); err == nil {
+			bundle["grblSettings"] = raw
+		}
+		cancel()
+	}
+	if s.cfg.Stats != nil {
+		bundle["stats"] = s.cfg.Stats.Snapshot()
+	}
+	if s.cfg.Profiles != nil {
+		if list, err := s.cfg.Profiles.List(); err == nil {
+			bundle["profiles"] = list
+		}
+	}
+	data, _ := json.MarshalIndent(bundle, "", "  ")
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Disposition", `attachment; filename="cnc-diagnostics.json"`)
+	_, _ = w.Write(data)
+}
+
+func (s *Server) handleRemoteInfo(w http.ResponseWriter, r *http.Request) {
+	_, port, _ := net.SplitHostPort(s.cfg.Addr)
+	if port == "" {
+		port = "8080"
+	}
+	if reqHost := r.Host; strings.Contains(reqHost, ":") {
+		if _, p, err := net.SplitHostPort(reqHost); err == nil && p != "" {
+			port = p
+		}
+	}
+	var urls []string
+	if ifaces, err := net.Interfaces(); err == nil {
+		for _, iface := range ifaces {
+			if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagLoopback != 0 {
+				continue
+			}
+			addrs, _ := iface.Addrs()
+			for _, a := range addrs {
+				var ip net.IP
+				switch v := a.(type) {
+				case *net.IPNet:
+					ip = v.IP
+				case *net.IPAddr:
+					ip = v.IP
+				}
+				if ip != nil && ip.To4() != nil && !ip.IsLoopback() {
+					urls = append(urls, fmt.Sprintf("http://%s:%s/?remote=1", ip.String(), port))
+				}
+			}
+		}
+	}
+	if len(urls) == 0 {
+		urls = append(urls, fmt.Sprintf("http://127.0.0.1:%s/?remote=1", port))
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"urls":        urls,
+		"primaryUrl":  urls[0],
+		"streamDeck":  []string{"hold", "resume", "stop", "home", "unlock", "zero-all", "jog-x+", "jog-x-", "jog-y+", "jog-y-", "jog-z+", "jog-z-", "jog-a+", "jog-a-"},
+	})
+}
+
+func (s *Server) handleRemoteAction(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string  `json:"sessionId"`
+		Action    string  `json:"action"`
+		StepMM    float64 `json:"stepMm"`
+		Feed      float64 `json:"feed"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.StepMM <= 0 {
+		req.StepMM = 1.0
+	}
+	if req.Feed <= 0 {
+		req.Feed = 1000
+	}
+	if req.SessionID == "" {
+		s.mu.Lock()
+		req.SessionID = s.activeSessionID
+		s.mu.Unlock()
+	}
+
+	var err error
+	switch req.Action {
+	case "hold":
+		err = ctrl.SendRealtime(req.SessionID, controller.CmdFeedHold)
+	case "resume":
+		err = ctrl.SendRealtime(req.SessionID, controller.CmdCycleStart)
+	case "stop":
+		err = ctrl.SoftReset(req.SessionID)
+	case "home":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{"$H"})
+	case "unlock":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{"$X"})
+	case "zero-all":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{"G10 L20 P1 X0 Y0 Z0"})
+	case "jog-x+":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 X%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-x-":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 X-%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-y+":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 Y%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-y-":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 Y-%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-z+":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 Z%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-z-":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 Z-%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-a+":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 A%.3f F%.1f", req.StepMM, req.Feed)})
+	case "jog-a-":
+		err = ctrl.StreamLines(r.Context(), req.SessionID, []string{fmt.Sprintf("$J=G91 G21 A-%.3f F%.1f", req.StepMM, req.Feed)})
+	default:
+		writeErr(w, http.StatusBadRequest, "unknown remote action: "+req.Action)
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "action": req.Action})
+}
+
+func (s *Server) handleSDList(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	s.mu.Lock()
+	sid := s.activeSessionID
+	s.mu.Unlock()
+	if err := ctrl.StreamLines(r.Context(), sid, []string{"$F"}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"queried": true, "note": "SD file list ($F) sent to controller console"})
+}
+
+func (s *Server) handleSDRun(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.activeController()
+	if ctrl == nil {
+		writeErr(w, http.StatusConflict, "machine is not connected")
+		return
+	}
+	var req struct {
+		SessionID string `json:"sessionId"`
+		File      string `json:"file"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || strings.TrimSpace(req.File) == "" {
+		writeErr(w, http.StatusBadRequest, "file is required")
+		return
+	}
+	if err := ctrl.StreamLines(r.Context(), req.SessionID, []string{"$F=" + strings.TrimSpace(req.File)}); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"started": req.File})
 }

@@ -442,3 +442,76 @@ func (c *Controller) ProbeHeightMap(ctx context.Context, sessionID string, cfg H
 	}
 	return grid, nil
 }
+
+// ProbeRotaryConfig configures 4th-axis rotary Y-centerline probing across cylindrical stock.
+type ProbeRotaryConfig struct {
+	ApproxDiamMM    float64 `json:"approxDiamMm"`
+	ProbeDiameterMM float64 `json:"probeDiameterMm"`
+	DropZ           float64 `json:"dropZ"`
+	MaxTravelMM     float64 `json:"maxTravelMm"`
+	FeedMMPerMin    float64 `json:"feedMmPerMin"`
+	SafeZ           float64 `json:"safeZ"`
+}
+
+// ProbeRotaryCenterline probes +Y and -Y sides of round stock, moves to midpoint Y, and zeros G54 Y0.
+func (c *Controller) ProbeRotaryCenterline(ctx context.Context, sessionID string, cfg ProbeRotaryConfig) (float64, error) {
+	if err := c.lock.Require(sessionID); err != nil {
+		return 0, err
+	}
+	if cfg.FeedMMPerMin <= 0 {
+		return 0, fmt.Errorf("feedMmPerMin must be positive")
+	}
+	if cfg.ApproxDiamMM <= 0 {
+		cfg.ApproxDiamMM = 50.0
+	}
+	if cfg.DropZ <= 0 {
+		cfg.DropZ = 10.0
+	}
+	if cfg.MaxTravelMM <= 0 {
+		cfg.MaxTravelMM = cfg.ApproxDiamMM + 20.0
+	}
+	if cfg.SafeZ <= 0 {
+		cfg.SafeZ = 15.0
+	}
+
+	startWCO := c.State().WCO
+	halfStep := cfg.ApproxDiamMM*0.5 + cfg.ProbeDiameterMM + 8.0
+
+	// Move to -Y side, drop Z, probe +Y
+	if err := c.StreamLines(ctx, sessionID, []string{
+		fmt.Sprintf("G91 G0 Y-%.3f", halfStep),
+		fmt.Sprintf("G91 G0 Z-%.3f", cfg.DropZ),
+		"G90",
+	}); err != nil {
+		return 0, err
+	}
+	posNeg, err := c.probeSingleAxis(ctx, sessionID, "Y", cfg.MaxTravelMM, cfg.FeedMMPerMin)
+	if err != nil {
+		return 0, err
+	}
+	// Retract, cross over to +Y side, drop Z, probe -Y
+	if err := c.StreamLines(ctx, sessionID, []string{
+		"G91 G0 Y-2.000",
+		fmt.Sprintf("G91 G0 Z%.3f", cfg.DropZ),
+		fmt.Sprintf("G91 G0 Y%.3f", halfStep*2.0+2.0),
+		fmt.Sprintf("G91 G0 Z-%.3f", cfg.DropZ),
+		"G90",
+	}); err != nil {
+		return 0, err
+	}
+	posPos, err := c.probeSingleAxis(ctx, sessionID, "Y", -cfg.MaxTravelMM, cfg.FeedMMPerMin)
+	if err != nil {
+		return 0, err
+	}
+
+	midY := (posNeg.Y + posPos.Y) * 0.5
+	if err := c.StreamLines(ctx, sessionID, []string{
+		"G91 G0 Y2.000",
+		fmt.Sprintf("G91 G0 Z%.3f", cfg.DropZ),
+		fmt.Sprintf("G90 G0 Y%.3f", midY-startWCO.Y),
+		"G10 L20 P1 Y0",
+	}); err != nil {
+		return 0, err
+	}
+	return midY, nil
+}

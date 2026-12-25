@@ -152,3 +152,37 @@ func TestTraceOutline(t *testing.T) {
 		}
 	}
 }
+
+func TestProbeRotaryCenterline(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ft.probeHandler = func(cmd string) string {
+		if strings.Contains(cmd, "Y-") {
+			return "[PRB:0.000,27.000,0.000:1]"
+		}
+		return "[PRB:0.000,-23.000,0.000:1]"
+	}
+	ctrl := controller.New(ft)
+	_ = ctrl.AcquireLock("s1")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ctrl.Start(ctx)
+
+	midY, err := ctrl.ProbeRotaryCenterline(ctx, "s1", controller.ProbeRotaryConfig{
+		ApproxDiamMM:    44,
+		ProbeDiameterMM: 6,
+		DropZ:           10,
+		MaxTravelMM:     40,
+		FeedMMPerMin:    100,
+	})
+	if err != nil {
+		t.Fatalf("ProbeRotaryCenterline error: %v", err)
+	}
+	if math.Abs(midY-2.0) > 1e-3 {
+		t.Fatalf("midY = %.3f, want 2.0", midY)
+	}
+	joined := strings.Join(ft.sentCommands, "\n")
+	if !strings.Contains(joined, "G10 L20 P1 Y0") {
+		t.Fatalf("expected G10 L20 P1 Y0 in:\n%s", joined)
+	}
+}
