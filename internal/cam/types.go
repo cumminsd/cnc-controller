@@ -73,6 +73,7 @@ type Operation struct {
 	RampLengthMM    float64          `json:"rampLengthMm,omitempty"`
 	Climb           bool             `json:"climb,omitempty"`
 	RestRoughDiamMM float64          `json:"restRoughDiamMm,omitempty"`
+	Fillet          FilletKind       `json:"fillet,omitempty"`
 }
 
 // Job combines imported shapes, clearance height, and ordered operations.

@@ -18,6 +18,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/cumminsd/cnc-controller/internal/cam"
+	"github.com/cumminsd/cnc-controller/internal/cam3d"
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/gcode"
@@ -25,6 +26,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/importer"
 	"github.com/cumminsd/cnc-controller/internal/machine"
 	"github.com/cumminsd/cnc-controller/internal/macro"
+	"github.com/cumminsd/cnc-controller/internal/mesh3d"
 	"github.com/cumminsd/cnc-controller/internal/profile"
 	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
@@ -78,8 +80,9 @@ type Server struct {
 	mu        sync.Mutex
 	ctrl      *controller.Controller
 	transport controller.Transport
-	cancel    context.CancelFunc
-	heightMap *heightmap.Grid
+	cancel     context.CancelFunc
+	heightMap  *heightmap.Grid
+	loadedMesh *mesh3d.Mesh
 
 	wsMu    sync.Mutex
 	clients map[*websocket.Conn]struct{}
@@ -125,9 +128,15 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/gcode/parse", s.handleParseGCode)
 	s.mux.HandleFunc("POST /api/gcode/recover", s.handleRecoverGCode)
 	s.mux.HandleFunc("POST /api/gcode/inspect", s.handleInspectGCode)
+	s.mux.HandleFunc("POST /api/gcode/tile", s.handleTileGCode)
+	s.mux.HandleFunc("POST /api/gcode/backlash", s.handleBacklashGCode)
 	s.mux.HandleFunc("POST /api/cam/import", s.handleCAMImport)
 	s.mux.HandleFunc("POST /api/cam/generate", s.handleCAMGenerate)
 	s.mux.HandleFunc("POST /api/cam/raster", s.handleCAMRaster)
+	s.mux.HandleFunc("POST /api/cam/transform", s.handleCAMTransform)
+	s.mux.HandleFunc("POST /api/cam/text", s.handleCAMText)
+	s.mux.HandleFunc("POST /api/cam/mesh-import", s.handleMeshImport)
+	s.mux.HandleFunc("POST /api/cam/mesh-generate", s.handleMeshGenerate)
 	s.mux.HandleFunc("POST /api/machine/connect", s.handleConnect)
 	s.mux.HandleFunc("POST /api/machine/disconnect", s.handleDisconnect)
 	s.mux.HandleFunc("POST /api/machine/test-connection", s.handleTestConnection)
@@ -931,6 +940,211 @@ func (s *Server) handleHeightMapDelete(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
+func (s *Server) handleMeshImport(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		FileName    string  `json:"fileName"`
+		DataBase64  string  `json:"dataBase64"`
+		TextContent string  `json:"textContent"`
+		Scale       float64 `json:"scale"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	var raw []byte
+	if req.DataBase64 != "" {
+		var err error
+		raw, err = base64.StdEncoding.DecodeString(req.DataBase64)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, "invalid base64 mesh data: "+err.Error())
+			return
+		}
+	} else {
+		raw = []byte(req.TextContent)
+	}
+	low := strings.ToLower(req.FileName)
+	var m *mesh3d.Mesh
+	var err error
+	if strings.HasSuffix(low, ".obj") {
+		m, err = mesh3d.ParseOBJ(bytes.NewReader(raw))
+	} else {
+		m, err = mesh3d.ParseSTL(bytes.NewReader(raw))
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	m.NormalizeToWorkOrigin(req.Scale)
+	s.mu.Lock()
+	s.loadedMesh = m
+	s.mu.Unlock()
+	writeJSON(w, http.StatusOK, map[string]any{
+		"triangleCount": len(m.Triangles),
+		"min":           m.Min,
+		"max":           m.Max,
+	})
+}
+
+func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	m := s.loadedMesh
+	s.mu.Unlock()
+	if m == nil {
+		writeErr(w, http.StatusBadRequest, "no 3D mesh loaded")
+		return
+	}
+	var req struct {
+		Strategy     string       `json:"strategy"`
+		Cutter       cam3d.Cutter `json:"cutter"`
+		StepoverMM   float64      `json:"stepoverMm"`
+		StepdownMM   float64      `json:"stepdownMm"`
+		SafeZ        float64      `json:"safeZ"`
+		FeedMMPerMin float64      `json:"feedMmPerMin"`
+		PlungeMMMin  float64      `json:"plungeMmPerMin"`
+		SpindleRPM   float64      `json:"spindleRpm"`
+		SourcePath   string       `json:"sourcePath"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+
+	var nc string
+	var err error
+	if req.Strategy == "waterline" {
+		nc, err = cam3d.GenerateWaterline(m, cam3d.WaterlineConfig{
+			Cutter:       req.Cutter,
+			StepdownMM:   req.StepdownMM,
+			SafeZ:        req.SafeZ,
+			FeedMMPerMin: req.FeedMMPerMin,
+			PlungeMMMin:  req.PlungeMMMin,
+			SpindleRPM:   req.SpindleRPM,
+		})
+	} else {
+		pat := cam3d.PatternGrid
+		if req.Strategy == "drop-spiral" {
+			pat = cam3d.PatternSpiral
+		}
+		nc, err = cam3d.GenerateDropCutter(m, cam3d.DropCutterConfig{
+			Cutter:       req.Cutter,
+			Pattern:      pat,
+			StepoverMM:   req.StepoverMM,
+			SampleStepMM: req.StepoverMM,
+			SafeZ:        req.SafeZ,
+			FeedMMPerMin: req.FeedMMPerMin,
+			PlungeMMMin:  req.PlungeMMMin,
+			SpindleRPM:   req.SpindleRPM,
+		})
+	}
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	nc = gcode.FormatHeader(s.cfg.Version, req.SourcePath) + nc
+	prog, err := gcode.Parse(strings.NewReader(nc))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	stockW := mathMax(10, m.Max.X-m.Min.X)
+	stockD := mathMax(10, m.Max.Y-m.Min.Y)
+	stockH := mathMax(5, m.Max.Z-m.Min.Z)
+	stock := sim.Stock{
+		WidthX:       stockW,
+		DepthY:       stockD,
+		HeightZ:      stockH,
+		ResolutionMM: mathMax(0.5, mathMax(stockW, stockD)/180),
+	}
+	simRes, err := sim.Simulate(prog, stock, mathMax(0.25, req.Cutter.RadiusMM))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gcode":      nc,
+		"program":    prog,
+		"simulation": simRes,
+	})
+}
+
+func (s *Server) handleCAMTransform(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Shapes    []importer.VectorShape `json:"shapes"`
+		Transform cam.Transform2D        `json:"transform"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out := cam.TransformShapes(req.Shapes, req.Transform)
+	writeJSON(w, http.StatusOK, map[string]any{"shapes": out})
+}
+
+func (s *Server) handleCAMText(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Text     string  `json:"text"`
+		HeightMM float64 `json:"heightMm"`
+		CXF      string  `json:"cxf"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	font := cam.DefaultSingleLineFont()
+	if strings.TrimSpace(req.CXF) != "" {
+		parsed, err := cam.ParseCXF(strings.NewReader(req.CXF))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		font = parsed
+	}
+	shapes := font.LayoutText(req.Text, req.HeightMM)
+	writeJSON(w, http.StatusOK, map[string]any{"shapes": shapes})
+}
+
+func (s *Server) handleTileGCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		GCode  string           `json:"gcode"`
+		Config gcode.TileConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	tiles, err := gcode.TileGCode(req.GCode, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tiles": tiles})
+}
+
+func (s *Server) handleBacklashGCode(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		GCode  string               `json:"gcode"`
+		Config gcode.BacklashConfig `json:"config"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	out, err := gcode.ApplyBacklash(req.GCode, req.Config)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	prog, err := gcode.Parse(strings.NewReader(out))
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"gcode":   out,
+		"program": prog,
+	})
+}
+
 func (s *Server) handleGoXYZero(w http.ResponseWriter, r *http.Request) {
 	ctrl := s.activeController()
 	if ctrl == nil {
@@ -1371,7 +1585,7 @@ func (s *Server) handleFileOpen(w http.ResponseWriter, r *http.Request) {
 		"ext":      ext,
 	}
 	switch ext {
-	case ".png", ".jpg", ".jpeg":
+	case ".png", ".jpg", ".jpeg", ".stl":
 		resp["base64"] = base64.StdEncoding.EncodeToString(data)
 	default:
 		resp["content"] = string(data)

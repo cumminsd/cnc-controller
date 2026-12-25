@@ -302,6 +302,9 @@ func emitProfile(b *strings.Builder, safeZ float64, op Operation, shapeMap map[s
 
 	for _, lp := range ordered {
 		pts := lp.pts
+		if lp.closed && op.Fillet != FilletNone {
+			pts = ApplyCornerFillets(pts, op.Tool.DiameterMM, op.Fillet)
+		}
 		if op.Climb {
 			pts = reversePath(pts)
 		}
@@ -381,6 +384,9 @@ func emitPocket(b *strings.Builder, safeZ float64, op Operation, shapeMap map[st
 			for _, ring := range layerRings {
 				if len(ring) >= 3 {
 					pts := ring
+					if op.Fillet != FilletNone {
+						pts = ApplyCornerFillets(pts, op.Tool.DiameterMM, op.Fillet)
+					}
 					if op.Climb {
 						pts = reversePath(pts)
 					}

@@ -41,9 +41,14 @@ app.innerHTML = `
           <button id="btn-design-choose-file" class="btn">Choose File…</button>
           <span id="design-file-label" style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file selected</span>
         </div>
-        <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg" style="display:none;" />
+        <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg,.stl,.obj" style="display:none;" />
         <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
-          Select an SVG, DXF, PNG, or JPG file to configure toolpath options.
+          Select an SVG, DXF, PNG, JPG, STL, or OBJ file, or enter text below.
+        </div>
+        <div style="display:flex; gap:6px; align-items:center;">
+          <input id="cam-text-input" placeholder="Single-line text..." style="flex:1;" />
+          <input id="cam-text-height" type="number" step="2" value="20" title="Height (mm)" style="width:58px;" />
+          <button id="btn-cam-text" class="btn btn-icon" title="Generate single-line vector text">Text</button>
         </div>
 
         <div id="cam-vector-fields" style="display:none; flex-direction:column; gap:10px;">
@@ -81,6 +86,38 @@ app.innerHTML = `
           </label>
           <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
         </div>
+
+        <div id="cam-mesh-fields" style="display:none; flex-direction:column; gap:8px;">
+          <strong>3D Mesh CAM (STL / OBJ)</strong>
+          <div id="mesh-info" style="font-size:12px; color:var(--text-muted);">No mesh loaded</div>
+          <label class="cfg-field">Strategy
+            <select id="mesh-strategy">
+              <option value="drop-grid">DropCutter (Grid)</option>
+              <option value="drop-spiral">DropCutter (Spiral)</option>
+              <option value="waterline">Waterline (Z-Slices)</option>
+            </select>
+          </label>
+          <label class="cfg-field">Cutter Geometry
+            <select id="mesh-cutter-type">
+              <option value="spherical">Spherical (Ball-Nose)</option>
+              <option value="cylindrical">Cylindrical (Flat)</option>
+              <option value="toroidal">Toroidal (Bull-Nose)</option>
+            </select>
+          </label>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Radius (mm) <input id="mesh-radius" type="number" step="0.5" value="3.0" /></label>
+            <label class="cfg-field">Corner R (mm) <input id="mesh-corner-r" type="number" step="0.2" value="1.0" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Stepover (mm) <input id="mesh-stepover" type="number" step="0.5" value="2.0" /></label>
+            <label class="cfg-field">Stepdown (mm) <input id="mesh-stepdown" type="number" step="0.5" value="2.0" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Feed (mm/min) <input id="mesh-feed" type="number" step="100" value="1200" /></label>
+            <label class="cfg-field">RPM <input id="mesh-rpm" type="number" step="500" value="14000" /></label>
+          </div>
+          <button id="btn-mesh-gen" class="btn btn-primary">Generate 3D Toolpath</button>
+        </div>
       </div>
 
       <div data-modes="tools" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto; overflow-x:hidden; min-width:0;">
@@ -90,6 +127,7 @@ app.innerHTML = `
           <button class="btn btn-icon wiz-tab" data-wiz="calibration">Steps/mm</button>
           <button class="btn btn-icon wiz-tab" data-wiz="squaring">XY Squaring</button>
           <button class="btn btn-icon wiz-tab" data-wiz="leveler">Auto-Leveler</button>
+          <button class="btn btn-icon wiz-tab" data-wiz="postproc">Tile / Backlash</button>
         </div>
 
         <div id="wiz-pane-surfacing" style="display:flex; flex-direction:column; gap:8px;">
@@ -181,6 +219,29 @@ app.innerHTML = `
           <input id="hm-file-input" type="file" accept=".xyz,.txt" style="display:none;" />
           <button id="btn-hm-apply" class="btn btn-resume">Apply Height-Map to Run G-Code</button>
           <div id="hm-status" style="font-size:12px; color:var(--text-muted);">No height-map loaded.</div>
+        </div>
+
+        <div id="wiz-pane-postproc" style="display:none; flex-direction:column; gap:8px;">
+          <strong>G-Code Tiling</strong>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Tile W <input id="tile-w" type="number" step="10" value="200" /></label>
+            <label class="cfg-field">Tile H <input id="tile-h" type="number" step="10" value="200" /></label>
+            <label class="cfg-field">Overlap <input id="tile-overlap" type="number" step="1" value="0" /></label>
+          </div>
+          <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+            <input id="tile-rezero" type="checkbox" checked style="width:auto;" /> Re-zero each tile to (0, 0)
+          </label>
+          <button id="btn-tile-run" class="btn btn-primary">Split Run G-Code into Tiles</button>
+          <div id="tile-list" style="display:flex; flex-direction:column; gap:4px; max-height:110px; overflow-y:auto;"></div>
+          <hr style="border-color:var(--border); width:100%; margin:2px 0;">
+          <strong>Backlash Compensation (mm)</strong>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">X (mm) <input id="bl-x" type="number" step="0.05" value="0" /></label>
+            <label class="cfg-field">Y (mm) <input id="bl-y" type="number" step="0.05" value="0" /></label>
+            <label class="cfg-field">Z (mm) <input id="bl-z" type="number" step="0.05" value="0" /></label>
+          </div>
+          <button id="btn-backlash-apply" class="btn btn-resume">Apply Backlash to Run G-Code</button>
+          <div id="postproc-status" style="font-size:12px; color:var(--text-muted);"></div>
         </div>
       </div>
 
@@ -395,9 +456,28 @@ app.innerHTML = `
           <label style="font-size:12px;">Rest Machining Rough Tool (mm, 0 = off)
             <input id="cam-rest-diam" type="number" step="0.5" min="0" value="0" />
           </label>
+          <label style="font-size:12px;">Joinery Corner Fillets
+            <select id="cam-fillet">
+              <option value="">None</option>
+              <option value="dogbone">Dogbone</option>
+              <option value="tbone">T-Bone</option>
+            </select>
+          </label>
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
             <input id="cam-climb" type="checkbox" style="width:auto;" /> Climb Milling
           </label>
+          <hr style="border-color:var(--border); width:100%; margin:2px 0;">
+          <strong>2D Model Transform</strong>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
+            <label class="cfg-field">Rotate (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
+          </div>
+          <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
+          </div>
+          <button id="btn-cam-transform" class="btn">Apply Transform</button>
         </div>
         <div id="design-params-hint" style="font-size:12px; color:var(--text-muted);">
           Parameters appear here once a design file is selected.
@@ -874,6 +954,8 @@ function updateControlStates(): void {
   setDisabled('btn-hm-apply', !runGcode || !hasHeightMap);
   setDisabled('btn-hm-save', !hasHeightMap);
   setDisabled('btn-hm-clear', !hasHeightMap);
+  setDisabled('btn-tile-run', !runGcode);
+  setDisabled('btn-backlash-apply', !runGcode);
   setDisabled('btn-wiz-cal-jog', !connected || running || held);
   setDisabled('btn-wiz-cal-read', !connected || running || held);
   setDisabled('btn-wiz-cal-apply', !connected || running || held);
@@ -2971,20 +3053,151 @@ document.getElementById('btn-reload-source')!.addEventListener('click', async ()
     document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     log(`Reloaded raster source: ${inspectedSourceData.fileName}`);
   }
-  setMode('design');
+  // --- 3D MESH CAM, TEXT, TRANSFORM & POST-PROCESSING ---
+document.getElementById('btn-mesh-gen')!.addEventListener('click', async () => {
+  try {
+    const res = await postJSON('/api/cam/mesh-generate', {
+      sourcePath: currentSourcePath,
+      strategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
+      cutter: {
+        type: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
+        radiusMm: valNum('mesh-radius', 3),
+        cornerRadiusMm: valNum('mesh-corner-r', 1),
+      },
+      stepoverMm: valNum('mesh-stepover', 2),
+      stepdownMm: valNum('mesh-stepdown', 2),
+      safeZ: activeProfile?.safeZ ?? 10,
+      feedMmPerMin: valNum('mesh-feed', 1200),
+      plungeMmPerMin: Math.max(150, valNum('mesh-feed', 1200) * 0.25),
+      spindleRpm: valNum('mesh-rpm', 14000),
+    });
+    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
+    designViewport.renderSimulation(res.simulation);
+    document.getElementById('design-summary')!.textContent =
+      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${res.simulation?.gougeWarnings?.length ?? 0}`;
+    document.getElementById('design-bounds-badge')!.textContent = '3D Toolpath Ready';
+    log(`Generated ${res.gcode.split('\n').length} lines of 3D mesh G-code`);
+    updateControlStates();
+  } catch (err) {
+    log(`3D mesh CAM error: ${(err as Error).message}`);
+  }
 });
 
-function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
+document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
+  const text = (document.getElementById('cam-text-input') as HTMLInputElement).value;
+  if (!text.trim()) return;
+  const heightMm = valNum('cam-text-height', 20);
+  try {
+    const res = await postJSON('/api/cam/text', { text, heightMm });
+    importedShapes = res.shapes || [];
+    designInUse = true;
+    setDesignFileKind('vector');
+    (document.getElementById('cam-op') as HTMLSelectElement).value = 'profile-on';
+    renderLayerCheckboxes(importedShapes);
+    document.getElementById('design-file-label')!.textContent = `Text: "${text}"`;
+    document.getElementById('design-summary')!.textContent = `Generated ${importedShapes.length} text strokes`;
+    log(`Generated ${importedShapes.length} single-line text strokes for "${text}"`);
+    updateControlStates();
+  } catch (err) {
+    log(`Text CAM error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-cam-transform')!.addEventListener('click', async () => {
+  if (importedShapes.length === 0) return;
+  try {
+    const res = await postJSON('/api/cam/transform', {
+      shapes: importedShapes,
+      transform: {
+        scaleX: valNum('tr-scale', 1),
+        scaleY: valNum('tr-scale', 1),
+        rotateDeg: valNum('tr-rot', 0),
+        mirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
+        mirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
+        alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
+      },
+    });
+    importedShapes = res.shapes || [];
+    renderLayerCheckboxes(importedShapes);
+    log(`Transformed ${importedShapes.length} vector shapes.`);
+  } catch (err) {
+    log(`Transform error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-tile-run')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  try {
+    const res = await postJSON('/api/gcode/tile', {
+      gcode,
+      config: {
+        tileWidthMm: valNum('tile-w', 200),
+        tileHeightMm: valNum('tile-h', 200),
+        overlapMm: valNum('tile-overlap', 0),
+        safeZ: activeProfile?.safeZ ?? 10,
+        rezeroOrigin: (document.getElementById('tile-rezero') as HTMLInputElement).checked,
+      },
+    });
+    const tiles = res.tiles as { col: number; row: number; gcode: string }[];
+    const list = document.getElementById('tile-list')!;
+    list.innerHTML = '';
+    tiles.forEach((tile, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-icon';
+      btn.textContent = `Load Tile ${idx + 1} (C${tile.col}, R${tile.row})`;
+      btn.addEventListener('click', async () => {
+        await loadRunGCode(tile.gcode);
+        setMode('run');
+      });
+      list.appendChild(btn);
+    });
+    document.getElementById('postproc-status')!.textContent = `Split into ${tiles.length} non-empty tile(s).`;
+    log(`Tiled Run G-code into ${tiles.length} tile(s).`);
+  } catch (err) {
+    log(`Tiling error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-backlash-apply')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  try {
+    const res = await postJSON('/api/gcode/backlash', {
+      gcode,
+      config: {
+        xMm: valNum('bl-x', 0),
+        yMm: valNum('bl-y', 0),
+        zMm: valNum('bl-z', 0),
+      },
+    });
+    await loadRunGCode(res.gcode);
+    document.getElementById('postproc-status')!.textContent = 'Applied backlash compensation to Run G-Code.';
+    log('Applied backlash compensation to Run G-Code.');
+    setMode('run');
+  } catch (err) {
+    log(`Backlash error: ${(err as Error).message}`);
+  }
+});
+
+setMode('design');
+});
+
+function setDesignFileKind(kind: 'none' | 'vector' | 'raster' | 'mesh'): void {
   document.getElementById('design-hint')!.style.display = kind === 'none' ? 'block' : 'none';
   document.getElementById('cam-vector-fields')!.style.display = kind === 'vector' ? 'flex' : 'none';
   document.getElementById('cam-vector-params')!.style.display = kind === 'vector' ? 'flex' : 'none';
   document.getElementById('cam-raster-fields')!.style.display = kind === 'raster' ? 'flex' : 'none';
+  document.getElementById('cam-mesh-fields')!.style.display = kind === 'mesh' ? 'flex' : 'none';
   const paramsHint = document.getElementById('design-params-hint')!;
   if (kind === 'none') {
     paramsHint.textContent = 'Parameters appear here once a design file is selected.';
     paramsHint.style.display = 'block';
   } else if (kind === 'raster') {
     paramsHint.textContent = 'Raster relief uses a 3mm ball-nose finishing pass at 900 mm/min.';
+    paramsHint.style.display = 'block';
+  } else if (kind === 'mesh') {
+    paramsHint.textContent = 'Configure 3D cutter geometry & DropCutter/Waterline parameters on the left.';
     paramsHint.style.display = 'block';
   } else {
     paramsHint.style.display = 'none';
@@ -2993,7 +3206,7 @@ function setDesignFileKind(kind: 'none' | 'vector' | 'raster'): void {
 }
 
 const designFilters: NativeFileFilter[] = [
-  { displayName: 'Design Files (*.svg, *.dxf, *.png, *.jpg)', pattern: '*.svg;*.dxf;*.png;*.jpg;*.jpeg' },
+  { displayName: 'Design Files (*.svg, *.dxf, *.png, *.jpg, *.stl, *.obj)', pattern: '*.svg;*.dxf;*.png;*.jpg;*.jpeg;*.stl;*.obj' },
   { displayName: 'All Files (*.*)', pattern: '*.*' },
 ];
 
@@ -3022,6 +3235,31 @@ async function loadDesignPayload(
     setDesignFileKind('raster');
     document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     log(`Loaded raster image: ${fileName}`);
+    updateControlStates();
+    return;
+  }
+
+  if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
+    importedShapes = [];
+    designInUse = true;
+    setDesignFileKind('mesh');
+    try {
+      const res = await postJSON('/api/cam/mesh-import', {
+        fileName,
+        dataBase64: base64Content || '',
+        textContent: textContent || '',
+        scale: 1,
+      });
+      const dx = (res.max.x - res.min.x).toFixed(1);
+      const dy = (res.max.y - res.min.y).toFixed(1);
+      const dz = (res.max.z - res.min.z).toFixed(1);
+      document.getElementById('mesh-info')!.textContent = `${res.triangleCount} triangles (${dx}x${dy}x${dz}mm)`;
+      document.getElementById('design-summary')!.textContent = `Loaded 3D mesh — click Generate 3D Toolpath`;
+      document.getElementById('design-bounds-badge')!.textContent = `Mesh ${dx}x${dy}x${dz}mm`;
+      log(`Loaded 3D mesh ${fileName}: ${res.triangleCount} triangles (${dx}x${dy}x${dz}mm)`);
+    } catch (err) {
+      log(`3D mesh import error: ${(err as Error).message}`);
+    }
     updateControlStates();
     return;
   }
@@ -3061,7 +3299,7 @@ designFileInput.addEventListener('change', async (ev) => {
   }
   const sourcePath = (file as File & { path?: string }).path || file.name;
   const lower = file.name.toLowerCase();
-  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.stl')) {
     const reader = new FileReader();
     reader.onload = async () => {
       const res = String(reader.result || '');
@@ -3115,6 +3353,7 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
     opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
   const climb = (document.getElementById('cam-climb') as HTMLInputElement).checked;
   const restRoughDiamMm = parseFloat((document.getElementById('cam-rest-diam') as HTMLInputElement).value) || 0;
+  const fillet = (document.getElementById('cam-fillet') as HTMLSelectElement).value;
 
   let facingW = 0;
   let facingH = 0;
@@ -3155,6 +3394,7 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
           rampLengthMm,
           climb,
           restRoughDiamMm,
+          fillet,
           tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
           tool: {
             number: selectedTool?.number ?? 1,
@@ -3239,7 +3479,7 @@ document.querySelectorAll<HTMLButtonElement>('.wiz-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
     const wiz = btn.dataset.wiz!;
     document.querySelectorAll('.wiz-tab').forEach((b) => b.classList.toggle('active', b === btn));
-    ['surfacing', 'calibration', 'squaring', 'leveler'].forEach((p) => {
+    ['surfacing', 'calibration', 'squaring', 'leveler', 'postproc'].forEach((p) => {
       document.getElementById(`wiz-pane-${p}`)!.style.display = p === wiz ? 'flex' : 'none';
     });
     toolsViewport.clear();
@@ -3512,6 +3752,133 @@ document.getElementById('btn-hm-apply')!.addEventListener('click', async () => {
     setMode('run');
   } catch (err) {
     log(`Apply height-map error: ${(err as Error).message}`);
+  }
+});
+
+// --- 3D MESH CAM, TEXT, TRANSFORM & POST-PROCESSING ---
+document.getElementById('btn-mesh-gen')!.addEventListener('click', async () => {
+  try {
+    const res = await postJSON('/api/cam/mesh-generate', {
+      sourcePath: currentSourcePath,
+      strategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
+      cutter: {
+        type: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
+        radiusMm: valNum('mesh-radius', 3),
+        cornerRadiusMm: valNum('mesh-corner-r', 1),
+      },
+      stepoverMm: valNum('mesh-stepover', 2),
+      stepdownMm: valNum('mesh-stepdown', 2),
+      safeZ: activeProfile?.safeZ ?? 10,
+      feedMmPerMin: valNum('mesh-feed', 1200),
+      plungeMmPerMin: Math.max(150, valNum('mesh-feed', 1200) * 0.25),
+      spindleRpm: valNum('mesh-rpm', 14000),
+    });
+    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
+    designViewport.renderSimulation(res.simulation);
+    document.getElementById('design-summary')!.textContent =
+      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${res.simulation?.gougeWarnings?.length ?? 0}`;
+    document.getElementById('design-bounds-badge')!.textContent = '3D Toolpath Ready';
+    log(`Generated ${res.gcode.split('\n').length} lines of 3D mesh G-code`);
+    updateControlStates();
+  } catch (err) {
+    log(`3D mesh CAM error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
+  const text = (document.getElementById('cam-text-input') as HTMLInputElement).value;
+  if (!text.trim()) return;
+  const heightMm = valNum('cam-text-height', 20);
+  try {
+    const res = await postJSON('/api/cam/text', { text, heightMm });
+    importedShapes = res.shapes || [];
+    designInUse = true;
+    setDesignFileKind('vector');
+    (document.getElementById('cam-op') as HTMLSelectElement).value = 'profile-on';
+    renderLayerCheckboxes(importedShapes);
+    document.getElementById('design-file-label')!.textContent = `Text: "${text}"`;
+    document.getElementById('design-summary')!.textContent = `Generated ${importedShapes.length} text strokes`;
+    log(`Generated ${importedShapes.length} single-line text strokes for "${text}"`);
+    updateControlStates();
+  } catch (err) {
+    log(`Text CAM error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-cam-transform')!.addEventListener('click', async () => {
+  if (importedShapes.length === 0) return;
+  try {
+    const res = await postJSON('/api/cam/transform', {
+      shapes: importedShapes,
+      transform: {
+        scaleX: valNum('tr-scale', 1),
+        scaleY: valNum('tr-scale', 1),
+        rotateDeg: valNum('tr-rot', 0),
+        mirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
+        mirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
+        alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
+      },
+    });
+    importedShapes = res.shapes || [];
+    renderLayerCheckboxes(importedShapes);
+    log(`Transformed ${importedShapes.length} vector shapes.`);
+  } catch (err) {
+    log(`Transform error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-tile-run')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  try {
+    const res = await postJSON('/api/gcode/tile', {
+      gcode,
+      config: {
+        tileWidthMm: valNum('tile-w', 200),
+        tileHeightMm: valNum('tile-h', 200),
+        overlapMm: valNum('tile-overlap', 0),
+        safeZ: activeProfile?.safeZ ?? 10,
+        rezeroOrigin: (document.getElementById('tile-rezero') as HTMLInputElement).checked,
+      },
+    });
+    const tiles = res.tiles as { col: number; row: number; gcode: string }[];
+    const list = document.getElementById('tile-list')!;
+    list.innerHTML = '';
+    tiles.forEach((tile, idx) => {
+      const btn = document.createElement('button');
+      btn.className = 'btn btn-icon';
+      btn.textContent = `Load Tile ${idx + 1} (C${tile.col}, R${tile.row})`;
+      btn.addEventListener('click', async () => {
+        await loadRunGCode(tile.gcode);
+        setMode('run');
+      });
+      list.appendChild(btn);
+    });
+    document.getElementById('postproc-status')!.textContent = `Split into ${tiles.length} non-empty tile(s).`;
+    log(`Tiled Run G-code into ${tiles.length} tile(s).`);
+  } catch (err) {
+    log(`Tiling error: ${(err as Error).message}`);
+  }
+});
+
+document.getElementById('btn-backlash-apply')!.addEventListener('click', async () => {
+  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  if (!gcode) return;
+  try {
+    const res = await postJSON('/api/gcode/backlash', {
+      gcode,
+      config: {
+        xMm: valNum('bl-x', 0),
+        yMm: valNum('bl-y', 0),
+        zMm: valNum('bl-z', 0),
+      },
+    });
+    await loadRunGCode(res.gcode);
+    document.getElementById('postproc-status')!.textContent = 'Applied backlash compensation to Run G-Code.';
+    log('Applied backlash compensation to Run G-Code.');
+    setMode('run');
+  } catch (err) {
+    log(`Backlash error: ${(err as Error).message}`);
   }
 });
 
