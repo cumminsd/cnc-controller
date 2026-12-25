@@ -186,3 +186,47 @@ func TestProbeRotaryCenterline(t *testing.T) {
 		t.Fatalf("expected G10 L20 P1 Y0 in:\n%s", joined)
 	}
 }
+
+func TestProbeHeightMapAndTLSReZero(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ft.probeHandler = func(cmd string) string {
+		return "[PRB:10.000,10.000,-2.500:1]"
+	}
+	ctrl := controller.New(ft)
+	_ = ctrl.AcquireLock("s1")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ctrl.Start(ctx)
+
+	var progressCalls int
+	grid, err := ctrl.ProbeHeightMap(ctx, "s1", controller.HeightMapProbeConfig{
+		MinX: 0, MaxX: 20, MinY: 0, MaxY: 20,
+		Cols: 2, Rows: 2, SafeZ: 5, MaxTravelMM: 20, FeedMMPerMin: 150,
+	}, func(done, total int) {
+		progressCalls++
+	})
+	if err != nil {
+		t.Fatalf("ProbeHeightMap error: %v", err)
+	}
+	if progressCalls != 4 || grid.Cols != 2 || grid.Rows != 2 {
+		t.Fatalf("unexpected heightmap progress/size: calls=%d %dx%d", progressCalls, grid.Cols, grid.Rows)
+	}
+
+	delta, newWCOZ := controller.ComputeTLSOffset(-30.0, -32.5, -10.0)
+	if math.Abs(delta-(-2.5)) > 1e-6 || math.Abs(newWCOZ-(-12.5)) > 1e-6 {
+		t.Fatalf("ComputeTLSOffset got delta=%.3f newWCOZ=%.3f", delta, newWCOZ)
+	}
+
+	// SendRealtime overrides and jog cancel
+	for _, b := range []byte{
+		controller.CmdJogCancel,
+		controller.CmdFeedReset,
+		controller.CmdFeedCoarseInc,
+		controller.CmdSpindleReset,
+	} {
+		if err := ctrl.SendRealtime("s1", b); err != nil {
+			t.Fatalf("SendRealtime(0x%02x) error: %v", b, err)
+		}
+	}
+}
