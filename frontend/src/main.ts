@@ -674,13 +674,29 @@ document.getElementById('btn-sim-ff')!.addEventListener('click', () => {
   simViewport.toggleFastForward();
 });
 
+function getActiveStock(): { widthX: number; depthY: number; heightZ: number; resolutionMm: number } {
+  const minX = activeProfile?.limits?.min?.x ?? 0;
+  const minY = activeProfile?.limits?.min?.y ?? 0;
+  const maxX = activeProfile?.limits?.max?.x ?? 300;
+  const maxY = activeProfile?.limits?.max?.y ?? 300;
+  const widthX = Math.max(50, maxX - minX);
+  const depthY = Math.max(50, maxY - minY);
+  return {
+    widthX,
+    depthY,
+    heightZ: 12,
+    resolutionMm: Math.max(1.0, Math.max(widthX, depthY) / 250),
+  };
+}
+
 async function parseAndSimulate(play = false): Promise<void> {
   const gcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
-      stock: { widthX: 120, depthY: 120, heightZ: 12, resolutionMm: 1.0 },
+      stock: getActiveStock(),
       toolRadiusMm: 3.0,
+      limits: activeProfile?.limits,
     });
     const sim: SimResult = data.simulation;
     simViewport.renderSimulation(sim);
@@ -819,8 +835,9 @@ async function loadRunGCode(gcode: string): Promise<void> {
   try {
     const data = await postJSON('/api/gcode/parse', {
       gcode,
-      stock: { widthX: 120, depthY: 120, heightZ: 12, resolutionMm: 1.0 },
+      stock: getActiveStock(),
       toolRadiusMm: 3.0,
+      limits: activeProfile?.limits,
     });
     runViewport.renderSimulation(data.simulation);
     const gouges = data.simulation?.gougeWarnings?.length ?? 0;
@@ -1250,6 +1267,20 @@ function applyProfile(p: MachineProfile): void {
     summary.textContent = `${(p.connectionKind || 'serial').toUpperCase()} · ${p.target} (${p.baudRate || 115200})`;
   }
   if (profileSelect.value !== p.id) profileSelect.value = p.id;
+  if (p.limits?.max) {
+    const minX = p.limits.min?.x ?? 0;
+    const minY = p.limits.min?.y ?? 0;
+    const minZ = p.limits.min?.z ?? -100;
+    const maxX = p.limits.max.x || 300;
+    const maxY = p.limits.max.y || 300;
+    const maxZ = p.limits.max.z ?? 0;
+    designViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
+    simViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
+    runViewport.setWorkArea(minX, minY, minZ, maxX, maxY, maxZ);
+  }
+  if (!simInUse) {
+    parseAndSimulate(false);
+  }
   updateControlStates();
 }
 
@@ -1983,8 +2014,6 @@ interface ImportedShape {
 }
 
 let importedShapes: ImportedShape[] = [];
-let importedDocWidth = 120;
-let importedDocHeight = 120;
 
 function isHiddenByDefaultLayer(layer: string, color: string): boolean {
   const l = (layer || '').toLowerCase();
@@ -2052,8 +2081,6 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
   try {
     const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
     importedShapes = doc.shapes || [];
-    importedDocWidth = Math.max(120, Math.ceil((doc.widthMm || 100) + 20));
-    importedDocHeight = Math.max(120, Math.ceil((doc.heightMm || 100) + 20));
     renderLayerCheckboxes(importedShapes);
     log(`Imported ${importedShapes.length} shapes from ${label} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
     if (Array.isArray(doc.warnings)) {
@@ -2252,12 +2279,7 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
           },
         }],
       },
-      stock: {
-        widthX: importedDocWidth,
-        depthY: importedDocHeight,
-        heightZ: 12,
-        resolutionMm: Math.max(0.5, Math.min(1.0, Math.max(importedDocWidth, importedDocHeight) / 300)),
-      },
+      stock: getActiveStock(),
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     designViewport.renderSimulation(res.simulation);

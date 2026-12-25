@@ -49,6 +49,7 @@ export class Viewport3D {
   private rapidGroup = new THREE.Group();
   private pathGroup = new THREE.Group();
   private doneGroup = new THREE.Group();
+  private workAreaGroup = new THREE.Group();
   private spindleMesh: THREE.Mesh;
 
   private rapidMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
@@ -101,11 +102,6 @@ export class Viewport3D {
     dir.position.set(120, -80, 220);
     this.scene.add(ambient, dir);
 
-    const grid = new THREE.GridHelper(400, 40, 0x334155, 0x1e293b);
-    grid.rotation.x = Math.PI / 2;
-    grid.position.set(100, 100, -15);
-    this.scene.add(grid);
-
     const cone = new THREE.ConeGeometry(3, 18, 16);
     cone.rotateX(-Math.PI / 2);
     cone.translate(0, 0, 9);
@@ -113,7 +109,15 @@ export class Viewport3D {
       cone,
       new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.3 })
     );
-    this.scene.add(this.stockGroup, this.rapidGroup, this.pathGroup, this.doneGroup, this.spindleMesh);
+    this.scene.add(
+      this.workAreaGroup,
+      this.stockGroup,
+      this.rapidGroup,
+      this.pathGroup,
+      this.doneGroup,
+      this.spindleMesh
+    );
+    this.setWorkArea(0, 0, -100, 300, 300, 20);
 
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(container);
@@ -294,6 +298,61 @@ export class Viewport3D {
 
   setRapidsVisible(visible: boolean): void {
     this.rapidGroup.visible = visible;
+  }
+
+  setWorkArea(minX: number, minY: number, _minZ: number, maxX: number, maxY: number, _maxZ: number): void {
+    this.disposeGroup(this.workAreaGroup, true);
+
+    const w = Math.max(10, maxX - minX);
+    const d = Math.max(10, maxY - minY);
+    const maxDim = Math.max(w, d);
+    const step = maxDim > 800 ? 50 : maxDim > 350 ? 25 : 10;
+
+    // Grid lines across [minX..maxX] x [minY..maxY] at Z = -0.1
+    const gridVerts: number[] = [];
+    for (let x = Math.ceil(minX / step) * step; x <= maxX + 1e-6; x += step) {
+      gridVerts.push(x, minY, -0.1, x, maxY, -0.1);
+    }
+    for (let y = Math.ceil(minY / step) * step; y <= maxY + 1e-6; y += step) {
+      gridVerts.push(minX, y, -0.1, maxX, y, -0.1);
+    }
+    if (gridVerts.length > 0) {
+      const geo = new THREE.BufferGeometry();
+      geo.setAttribute('position', new THREE.Float32BufferAttribute(gridVerts, 3));
+      this.workAreaGroup.add(
+        new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x1e293b }))
+      );
+    }
+
+    // Crisp outer boundary rectangle for machine XY travel
+    const borderVerts = [
+      minX, minY, 0, maxX, minY, 0,
+      maxX, minY, 0, maxX, maxY, 0,
+      maxX, maxY, 0, minX, maxY, 0,
+      minX, maxY, 0, minX, minY, 0,
+    ];
+    const borderGeo = new THREE.BufferGeometry();
+    borderGeo.setAttribute('position', new THREE.Float32BufferAttribute(borderVerts, 3));
+    this.workAreaGroup.add(
+      new THREE.LineSegments(borderGeo, new THREE.LineBasicMaterial({ color: 0x475569 }))
+    );
+
+    // Origin indicator (X=red, Y=green) at (0,0,0)
+    const axisLen = Math.min(40, maxDim * 0.12);
+    const xGeo = new THREE.BufferGeometry();
+    xGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.1, axisLen, 0, 0.1], 3));
+    this.workAreaGroup.add(new THREE.LineSegments(xGeo, new THREE.LineBasicMaterial({ color: 0xef4444 })));
+    const yGeo = new THREE.BufferGeometry();
+    yGeo.setAttribute('position', new THREE.Float32BufferAttribute([0, 0, 0.1, 0, axisLen, 0.1], 3));
+    this.workAreaGroup.add(new THREE.LineSegments(yGeo, new THREE.LineBasicMaterial({ color: 0x22c55e })));
+
+    if (!this.lastSim) {
+      const cx = (minX + maxX) / 2;
+      const cy = (minY + maxY) / 2;
+      this.controls.target.set(cx, cy, 0);
+      this.camera.position.set(cx, minY - maxDim * 0.9, maxDim * 0.85);
+      this.controls.update();
+    }
   }
 
   private disposeGroup(group: THREE.Group, disposeMaterial: boolean): void {
