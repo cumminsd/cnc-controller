@@ -957,6 +957,13 @@ app.innerHTML = `
       </div>
     </div>
   </div>
+  <div id="busy-overlay" class="busy-overlay" role="status" aria-live="assertive">
+    <div class="busy-card">
+      <div class="busy-spinner"></div>
+      <span id="busy-message">Working…</span>
+    </div>
+  </div>
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 `;
 
 const designViewport = new Viewport3D(document.getElementById('design-viewport')!);
@@ -1094,20 +1101,110 @@ document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn
   });
 });
 
+type ToastKind = 'error' | 'warn' | 'success' | 'info';
+
+function notify(msg: string, kind: ToastKind = 'info'): void {
+  const container = document.getElementById('toast-container');
+  if (!container) return;
+  const toast = document.createElement('div');
+  toast.className = `toast toast-${kind}`;
+  const iconMap: Record<ToastKind, string> = {
+    error: '⛔',
+    warn: '⚠',
+    success: '✓',
+    info: 'ℹ',
+  };
+  const icon = document.createElement('span');
+  icon.className = 'toast-icon';
+  icon.textContent = iconMap[kind];
+
+  const text = document.createElement('span');
+  text.className = 'toast-msg';
+  text.textContent = msg;
+
+  const closeBtn = document.createElement('button');
+  closeBtn.className = 'toast-close';
+  closeBtn.textContent = '✕';
+  closeBtn.title = 'Dismiss';
+  const dismiss = () => toast.remove();
+  closeBtn.addEventListener('click', dismiss);
+
+  toast.append(icon, text, closeBtn);
+  container.appendChild(toast);
+
+  while (container.children.length > 5) {
+    container.firstElementChild?.remove();
+  }
+
+  const timeoutMs = kind === 'error' ? 9000 : kind === 'warn' ? 6500 : 4000;
+  window.setTimeout(dismiss, timeoutMs);
+}
+
+let busyDepth = 0;
+async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
+  const overlay = document.getElementById('busy-overlay');
+  const msgEl = document.getElementById('busy-message');
+  busyDepth++;
+  if (msgEl) msgEl.textContent = label;
+  overlay?.classList.add('open');
+  try {
+    return await fn();
+  } finally {
+    busyDepth = Math.max(0, busyDepth - 1);
+    if (busyDepth === 0) {
+      overlay?.classList.remove('open');
+    }
+  }
+}
+
+const busyEndpointLabels: Record<string, string> = {
+  '/api/cam/import': 'Importing vector design…',
+  '/api/cam/generate': 'Generating toolpath…',
+  '/api/cam/raster': 'Generating raster relief…',
+  '/api/cam/mesh-import': 'Importing 3D mesh…',
+  '/api/cam/mesh-generate': 'Generating 3D mesh toolpath…',
+  '/api/cam/rotary-surfacing': 'Generating G93 rotary surfacing…',
+  '/api/gcode/parse': 'Simulating toolpath…',
+  '/api/gcode/tile': 'Splitting G-code into tiles…',
+  '/api/gcode/backlash': 'Applying backlash compensation…',
+  '/api/heightmap/probe': 'Scanning surface height-map…',
+  '/api/heightmap/apply': 'Applying height-map Z-compensation…',
+};
+
 function log(msg: string): void {
   consoleEl.textContent += `${msg}\n`;
   consoleEl.scrollTop = consoleEl.scrollHeight;
+
+  const trimmed = msg.trim();
+  if (!trimmed || trimmed.startsWith('[console]')) return;
+  const low = trimmed.toLowerCase();
+  if (
+    low.includes('error') ||
+    low.includes('failed') ||
+    low.includes('alarm') ||
+    low.includes('cannot ') ||
+    low.includes('unsupported') ||
+    low.includes('invalid')
+  ) {
+    notify(trimmed, 'error');
+  } else if (trimmed.startsWith('⚠') || low.includes('warning')) {
+    notify(trimmed.replace(/^⚠\s*/, ''), 'warn');
+  }
 }
 
-async function postJSON(url: string, body: unknown): Promise<any> {
-  const res = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
-  const data = await res.json();
-  if (!res.ok) throw new Error(data.error || res.statusText);
-  return data;
+async function postJSON(url: string, body: unknown, busyLabel?: string): Promise<any> {
+  const label = busyLabel ?? busyEndpointLabels[url];
+  const run = async () => {
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    return data;
+  };
+  return label ? withBusy(label, run) : run();
 }
 
 let lastGouges = 0;
@@ -2173,7 +2270,12 @@ function connectWS(): void {
       document.getElementById('hm-status')!.textContent = `Scanning surface: ${data.done}/${data.total} points…`;
       return;
     }
-    if (data.message) log(`[${data.type}] ${data.message}`);
+    if (data.message) {
+      log(`[${data.type}] ${data.message}`);
+      if (data.type === 'alarm' || data.type === 'error') {
+        notify(data.message, 'error');
+      }
+    }
   };
   ws.onclose = () => setTimeout(connectWS, 2000);
 }
@@ -3137,134 +3239,6 @@ document.getElementById('btn-reload-source')!.addEventListener('click', async ()
     document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     log(`Reloaded raster source: ${inspectedSourceData.fileName}`);
   }
-  // --- 3D MESH CAM, TEXT, TRANSFORM & POST-PROCESSING ---
-document.getElementById('btn-mesh-gen')!.addEventListener('click', async () => {
-  try {
-    const res = await postJSON('/api/cam/mesh-generate', {
-      sourcePath: currentSourcePath,
-      strategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
-      cutter: {
-        type: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
-        radiusMm: valNum('mesh-radius', 3),
-        cornerRadiusMm: valNum('mesh-corner-r', 1),
-      },
-      stepoverMm: valNum('mesh-stepover', 2),
-      stepdownMm: valNum('mesh-stepdown', 2),
-      safeZ: activeProfile?.safeZ ?? 10,
-      feedMmPerMin: valNum('mesh-feed', 1200),
-      plungeMmPerMin: Math.max(150, valNum('mesh-feed', 1200) * 0.25),
-      spindleRpm: valNum('mesh-rpm', 14000),
-    });
-    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
-    designViewport.renderSimulation(res.simulation);
-    document.getElementById('design-summary')!.textContent =
-      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${res.simulation?.gougeWarnings?.length ?? 0}`;
-    document.getElementById('design-bounds-badge')!.textContent = '3D Toolpath Ready';
-    log(`Generated ${res.gcode.split('\n').length} lines of 3D mesh G-code`);
-    updateControlStates();
-  } catch (err) {
-    log(`3D mesh CAM error: ${(err as Error).message}`);
-  }
-});
-
-document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
-  const text = (document.getElementById('cam-text-input') as HTMLInputElement).value;
-  if (!text.trim()) return;
-  const heightMm = valNum('cam-text-height', 20);
-  try {
-    const res = await postJSON('/api/cam/text', { text, heightMm });
-    importedShapes = res.shapes || [];
-    designInUse = true;
-    setDesignFileKind('vector');
-    (document.getElementById('cam-op') as HTMLSelectElement).value = 'profile-on';
-    renderLayerCheckboxes(importedShapes);
-    document.getElementById('design-file-label')!.textContent = `Text: "${text}"`;
-    document.getElementById('design-summary')!.textContent = `Generated ${importedShapes.length} text strokes`;
-    log(`Generated ${importedShapes.length} single-line text strokes for "${text}"`);
-    updateControlStates();
-  } catch (err) {
-    log(`Text CAM error: ${(err as Error).message}`);
-  }
-});
-
-document.getElementById('btn-cam-transform')!.addEventListener('click', async () => {
-  if (importedShapes.length === 0) return;
-  try {
-    const res = await postJSON('/api/cam/transform', {
-      shapes: importedShapes,
-      transform: {
-        scaleX: valNum('tr-scale', 1),
-        scaleY: valNum('tr-scale', 1),
-        rotateDeg: valNum('tr-rot', 0),
-        mirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
-        mirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
-        alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
-      },
-    });
-    importedShapes = res.shapes || [];
-    renderLayerCheckboxes(importedShapes);
-    log(`Transformed ${importedShapes.length} vector shapes.`);
-  } catch (err) {
-    log(`Transform error: ${(err as Error).message}`);
-  }
-});
-
-document.getElementById('btn-tile-run')!.addEventListener('click', async () => {
-  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
-  if (!gcode) return;
-  try {
-    const res = await postJSON('/api/gcode/tile', {
-      gcode,
-      config: {
-        tileWidthMm: valNum('tile-w', 200),
-        tileHeightMm: valNum('tile-h', 200),
-        overlapMm: valNum('tile-overlap', 0),
-        safeZ: activeProfile?.safeZ ?? 10,
-        rezeroOrigin: (document.getElementById('tile-rezero') as HTMLInputElement).checked,
-      },
-    });
-    const tiles = res.tiles as { col: number; row: number; gcode: string }[];
-    const list = document.getElementById('tile-list')!;
-    list.innerHTML = '';
-    tiles.forEach((tile, idx) => {
-      const btn = document.createElement('button');
-      btn.className = 'btn btn-icon';
-      btn.textContent = `Load Tile ${idx + 1} (C${tile.col}, R${tile.row})`;
-      btn.addEventListener('click', async () => {
-        await loadRunGCode(tile.gcode);
-        setMode('run');
-      });
-      list.appendChild(btn);
-    });
-    document.getElementById('postproc-status')!.textContent = `Split into ${tiles.length} non-empty tile(s).`;
-    log(`Tiled Run G-code into ${tiles.length} tile(s).`);
-  } catch (err) {
-    log(`Tiling error: ${(err as Error).message}`);
-  }
-});
-
-document.getElementById('btn-backlash-apply')!.addEventListener('click', async () => {
-  const gcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
-  if (!gcode) return;
-  try {
-    const res = await postJSON('/api/gcode/backlash', {
-      gcode,
-      config: {
-        xMm: valNum('bl-x', 0),
-        yMm: valNum('bl-y', 0),
-        zMm: valNum('bl-z', 0),
-      },
-    });
-    await loadRunGCode(res.gcode);
-    document.getElementById('postproc-status')!.textContent = 'Applied backlash compensation to Run G-Code.';
-    log('Applied backlash compensation to Run G-Code.');
-    setMode('run');
-  } catch (err) {
-    log(`Backlash error: ${(err as Error).message}`);
-  }
-});
-
-setMode('design');
 });
 
 function setDesignFileKind(kind: 'none' | 'vector' | 'raster' | 'mesh'): void {
