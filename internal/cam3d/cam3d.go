@@ -38,6 +38,7 @@ type DropCutterConfig struct {
 	Cutter       Cutter  `json:"cutter"`
 	Pattern      Pattern `json:"pattern"`
 	StepoverMM   float64 `json:"stepoverMm"`
+	StepdownMM   float64 `json:"stepdownMm"`
 	SampleStepMM float64 `json:"sampleStepMm"`
 	SafeZ        float64 `json:"safeZ"`
 	FeedMMPerMin float64 `json:"feedMmPerMin"`
@@ -215,67 +216,79 @@ func GenerateDropCutter(m *mesh3d.Mesh, cfg DropCutterConfig) (string, error) {
 	}
 
 	minZ := m.Min.Z
-	if cfg.Pattern == PatternSpiral {
-		cx := (m.Min.X + m.Max.X) * 0.5
-		cy := (m.Min.Y + m.Max.Y) * 0.5
-		maxR := math.Hypot(m.Max.X-m.Min.X, m.Max.Y-m.Min.Y) * 0.5
-		z0 := DropPoint(tree, cx, cy, minZ, cfg.Cutter)
-		fmt.Fprintf(&b, "G0 X%.3f Y%.3f\n", cx, cy)
-		fmt.Fprintf(&b, "G1 Z%.3f F%.1f\n", z0, cfg.PlungeMMMin)
-
-		theta := 0.0
-		bStep := cfg.StepoverMM / (2 * math.Pi)
-		for {
-			r := bStep * theta
-			if r > maxR {
-				break
-			}
-			ds := cfg.SampleStepMM
-			dTheta := ds / math.Max(cfg.StepoverMM*0.5, r)
-			if dTheta > 0.35 {
-				dTheta = 0.35
-			}
-			theta += dTheta
-			rNext := bStep * theta
-			px := cx + rNext*math.Cos(theta)
-			py := cy + rNext*math.Sin(theta)
-			if px < m.Min.X || px > m.Max.X || py < m.Min.Y || py > m.Max.Y {
-				continue
-			}
-			pz := DropPoint(tree, px, py, minZ, cfg.Cutter)
-			fmt.Fprintf(&b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", px, py, pz, cfg.FeedMMPerMin)
+	var floorPasses []float64
+	if cfg.StepdownMM > 0 && cfg.StepdownMM < (m.Max.Z-m.Min.Z)-1e-6 {
+		for fz := m.Max.Z - cfg.StepdownMM; fz > m.Min.Z+1e-6; fz -= cfg.StepdownMM {
+			floorPasses = append(floorPasses, fz)
 		}
-	} else {
-		// Serpentine grid
-		dir := 1
-		first := true
-		for y := m.Min.Y; y <= m.Max.Y+1e-6; y += cfg.StepoverMM {
-			yy := math.Min(y, m.Max.Y)
-			xStart, xEnd, xStep := m.Min.X, m.Max.X, cfg.SampleStepMM
-			if dir < 0 {
-				xStart, xEnd, xStep = m.Max.X, m.Min.X, -cfg.SampleStepMM
-			}
-			for step := 0; ; step++ {
-				xx := xStart + float64(step)*xStep
-				if (dir > 0 && xx > xEnd+1e-6) || (dir < 0 && xx < xEnd-1e-6) {
+	}
+	floorPasses = append(floorPasses, minZ)
+
+	for _, floorZ := range floorPasses {
+		if cfg.Pattern == PatternSpiral {
+			cx := (m.Min.X + m.Max.X) * 0.5
+			cy := (m.Min.Y + m.Max.Y) * 0.5
+			maxR := math.Hypot(m.Max.X-m.Min.X, m.Max.Y-m.Min.Y) * 0.5
+			z0 := math.Max(DropPoint(tree, cx, cy, minZ, cfg.Cutter), floorZ)
+			fmt.Fprintf(&b, "G0 Z%.3f\n", cfg.SafeZ)
+			fmt.Fprintf(&b, "G0 X%.3f Y%.3f\n", cx, cy)
+			fmt.Fprintf(&b, "G1 Z%.3f F%.1f\n", z0, cfg.PlungeMMMin)
+
+			theta := 0.0
+			bStep := cfg.StepoverMM / (2 * math.Pi)
+			for {
+				r := bStep * theta
+				if r > maxR {
 					break
 				}
-				if dir > 0 && xx > xEnd {
-					xx = xEnd
+				ds := cfg.SampleStepMM
+				dTheta := ds / math.Max(cfg.StepoverMM*0.5, r)
+				if dTheta > 0.35 {
+					dTheta = 0.35
 				}
-				if dir < 0 && xx < xEnd {
-					xx = xEnd
+				theta += dTheta
+				rNext := bStep * theta
+				px := cx + rNext*math.Cos(theta)
+				py := cy + rNext*math.Sin(theta)
+				if px < m.Min.X || px > m.Max.X || py < m.Min.Y || py > m.Max.Y {
+					continue
 				}
-				zz := DropPoint(tree, xx, yy, minZ, cfg.Cutter)
-				if first {
-					fmt.Fprintf(&b, "G0 X%.3f Y%.3f\n", xx, yy)
-					fmt.Fprintf(&b, "G1 Z%.3f F%.1f\n", zz, cfg.PlungeMMMin)
-					first = false
-				} else {
-					fmt.Fprintf(&b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", xx, yy, zz, cfg.FeedMMPerMin)
-				}
+				pz := math.Max(DropPoint(tree, px, py, minZ, cfg.Cutter), floorZ)
+				fmt.Fprintf(&b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", px, py, pz, cfg.FeedMMPerMin)
 			}
-			dir = -dir
+		} else {
+			// Serpentine grid
+			dir := 1
+			first := true
+			for y := m.Min.Y; y <= m.Max.Y+1e-6; y += cfg.StepoverMM {
+				yy := math.Min(y, m.Max.Y)
+				xStart, xEnd, xStep := m.Min.X, m.Max.X, cfg.SampleStepMM
+				if dir < 0 {
+					xStart, xEnd, xStep = m.Max.X, m.Min.X, -cfg.SampleStepMM
+				}
+				for step := 0; ; step++ {
+					xx := xStart + float64(step)*xStep
+					if (dir > 0 && xx > xEnd+1e-6) || (dir < 0 && xx < xEnd-1e-6) {
+						break
+					}
+					if dir > 0 && xx > xEnd {
+						xx = xEnd
+					}
+					if dir < 0 && xx < xEnd {
+						xx = xEnd
+					}
+					zz := math.Max(DropPoint(tree, xx, yy, minZ, cfg.Cutter), floorZ)
+					if first {
+						fmt.Fprintf(&b, "G0 Z%.3f\n", cfg.SafeZ)
+						fmt.Fprintf(&b, "G0 X%.3f Y%.3f\n", xx, yy)
+						fmt.Fprintf(&b, "G1 Z%.3f F%.1f\n", zz, cfg.PlungeMMMin)
+						first = false
+					} else {
+						fmt.Fprintf(&b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", xx, yy, zz, cfg.FeedMMPerMin)
+					}
+				}
+				dir = -dir
+			}
 		}
 	}
 

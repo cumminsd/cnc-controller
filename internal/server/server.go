@@ -1038,19 +1038,25 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Strategy     string       `json:"strategy"`
-		Cutter       cam3d.Cutter `json:"cutter"`
-		StepoverMM   float64      `json:"stepoverMm"`
-		StepdownMM   float64      `json:"stepdownMm"`
-		SafeZ        float64      `json:"safeZ"`
-		FeedMMPerMin float64      `json:"feedMmPerMin"`
-		PlungeMMMin  float64      `json:"plungeMmPerMin"`
-		SpindleRPM   float64      `json:"spindleRpm"`
-		SourcePath   string       `json:"sourcePath"`
+		Strategy     string          `json:"strategy"`
+		Cutter       cam3d.Cutter    `json:"cutter"`
+		StepoverMM   float64         `json:"stepoverMm"`
+		StepdownMM   float64         `json:"stepdownMm"`
+		SafeZ        float64         `json:"safeZ"`
+		FeedMMPerMin float64         `json:"feedMmPerMin"`
+		PlungeMMMin  float64         `json:"plungeMmPerMin"`
+		SpindleRPM   float64         `json:"spindleRpm"`
+		SourcePath   string          `json:"sourcePath"`
+		Transform    cam.Transform2D `json:"transform"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+
+	tr := req.Transform
+	if tr.ScaleX != 0 && tr.ScaleX != 1 || tr.RotateDeg != 0 || tr.MirrorX || tr.MirrorY || tr.AlignOrigin || tr.TranslateX != 0 || tr.TranslateY != 0 {
+		m = m.Transformed(tr.ScaleX, tr.RotateDeg, tr.MirrorX, tr.MirrorY, tr.AlignOrigin, tr.TranslateX, tr.TranslateY)
 	}
 
 	var nc string
@@ -1073,6 +1079,7 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 			Cutter:       req.Cutter,
 			Pattern:      pat,
 			StepoverMM:   req.StepoverMM,
+			StepdownMM:   req.StepdownMM,
 			SampleStepMM: req.StepoverMM,
 			SafeZ:        req.SafeZ,
 			FeedMMPerMin: req.FeedMMPerMin,
@@ -1498,6 +1505,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		Options     raster.Options   `json:"options"`
 		Job         raster.JobConfig `json:"job"`
 		SourcePath  string           `json:"sourcePath"`
+		Transform   cam.Transform2D  `json:"transform"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -1513,6 +1521,10 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	tr := req.Transform
+	hm.Transform(tr.ScaleX, tr.RotateDeg, tr.MirrorX, tr.MirrorY)
+	req.Job.OffsetXMM += tr.TranslateX
+	req.Job.OffsetYMM += tr.TranslateY
 	nc, err := raster.GenerateGCode(hm, req.Job)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())

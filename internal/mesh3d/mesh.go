@@ -116,6 +116,56 @@ func (m *Mesh) NormalizeToWorkOrigin(scale float64) {
 	m.RecomputeBounds()
 }
 
+// Transformed returns a copy of m with SRT 2D transforms applied (Scale -> Mirror -> CW Rotate -> Align -> Translate).
+func (m *Mesh) Transformed(scale, rotateDegCW float64, mirrorX, mirrorY, alignOrigin bool, tx, ty float64) *Mesh {
+	if scale <= 0 {
+		scale = 1
+	}
+	rad := -rotateDegCW * math.Pi / 180.0
+	cosA, sinA := math.Cos(rad), math.Sin(rad)
+
+	sMinX, sMaxX := m.Min.X*scale, m.Max.X*scale
+	sMinY, sMaxY := m.Min.Y*scale, m.Max.Y*scale
+	cx, cy := (sMinX+sMaxX)*0.5, (sMinY+sMaxY)*0.5
+
+	xformPt := func(v Vec3) Vec3 {
+		x, y, z := v.X*scale, v.Y*scale, v.Z*scale
+		if mirrorX {
+			x = (sMinX + sMaxX) - x
+		}
+		if mirrorY {
+			y = (sMinY + sMaxY) - y
+		}
+		dx, dy := x-cx, y-cy
+		return Vec3{X: cx + dx*cosA - dy*sinA, Y: cy + dx*sinA + dy*cosA, Z: z}
+	}
+
+	tris := make([]Triangle, len(m.Triangles))
+	for i, t := range m.Triangles {
+		tris[i] = makeTriangle(xformPt(t.V0), xformPt(t.V1), xformPt(t.V2))
+	}
+	out := &Mesh{Triangles: tris}
+	out.RecomputeBounds()
+
+	shiftX, shiftY := tx, ty
+	if alignOrigin {
+		shiftX -= out.Min.X
+		shiftY -= out.Min.Y
+	}
+	if shiftX != 0 || shiftY != 0 {
+		for i := range out.Triangles {
+			out.Triangles[i].V0.X += shiftX
+			out.Triangles[i].V0.Y += shiftY
+			out.Triangles[i].V1.X += shiftX
+			out.Triangles[i].V1.Y += shiftY
+			out.Triangles[i].V2.X += shiftX
+			out.Triangles[i].V2.Y += shiftY
+		}
+		out.RecomputeBounds()
+	}
+	return out
+}
+
 // ParseSTL reads either a binary or ASCII STL stream.
 func ParseSTL(r io.Reader) (*Mesh, error) {
 	raw, err := io.ReadAll(r)

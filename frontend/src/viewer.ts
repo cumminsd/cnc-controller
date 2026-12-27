@@ -528,6 +528,12 @@ export class Viewport3D {
     this.rapidGroup.visible = visible;
   }
 
+  setPathsVisible(visible: boolean): void {
+    this.rapidGroup.visible = visible;
+    this.pathGroup.visible = visible;
+    this.doneGroup.visible = visible;
+  }
+
   setWorkArea(minX: number, minY: number, _minZ: number, maxX: number, maxY: number, _maxZ: number): void {
     this.disposeGroup(this.workAreaGroup, true);
     this.disposeGroup(this.tableGridGroup, true);

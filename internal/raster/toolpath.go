@@ -24,6 +24,8 @@ type JobConfig struct {
 	SkinAllowanceMM float64     `json:"skinAllowanceMm"`
 	RoughTool       *ToolConfig `json:"roughTool,omitempty"`
 	FinishTool      ToolConfig  `json:"finishTool"`
+	OffsetXMM       float64     `json:"offsetXMm,omitempty"`
+	OffsetYMM       float64     `json:"offsetYMm,omitempty"`
 }
 
 type point3D struct {
@@ -90,11 +92,11 @@ func emitRoughPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 				if safeTargetZ < layerZ-0.05 {
 					if !cutting {
 						fmt.Fprintf(b, "G0 Z%.3f\n", cfg.SafeZ)
-						fmt.Fprintf(b, "G0 X%.3f Y%.3f\n", xx, yy)
+						fmt.Fprintf(b, "G0 X%.3f Y%.3f\n", xx+cfg.OffsetXMM, yy+cfg.OffsetYMM)
 						fmt.Fprintf(b, "G1 Z%.3f F%.1f\n", layerZ, t.PlungeMMMin)
 						cutting = true
 					} else {
-						fmt.Fprintf(b, "G1 X%.3f Y%.3f F%.1f\n", xx, yy, t.FeedMMMin)
+						fmt.Fprintf(b, "G1 X%.3f Y%.3f F%.1f\n", xx+cfg.OffsetXMM, yy+cfg.OffsetYMM, t.FeedMMMin)
 					}
 				} else if cutting {
 					fmt.Fprintf(b, "G0 Z%.3f\n", cfg.SafeZ)
@@ -118,39 +120,49 @@ func emitFinishPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 
 	stepX := math.Max(0.25, t.StepoverMM)
 	toolR := t.DiameterMM * 0.5
-	dir := 1
-	started := false
 
-	for y := 0.0; y <= hm.HeightMM+1e-6; y += t.StepoverMM {
-		yy := math.Min(y, hm.HeightMM)
-		var rowPts []point3D
+	var passDepths []float64
+	if cfg.RoughTool == nil && t.StepdownMM > 0 && t.StepdownMM < cfg.MaxDepthMM-1e-6 {
+		for d := t.StepdownMM; d < cfg.MaxDepthMM-1e-6; d += t.StepdownMM {
+			passDepths = append(passDepths, d)
+		}
+	}
+	passDepths = append(passDepths, cfg.MaxDepthMM)
 
-		stepsX := int(math.Ceil(hm.WidthMM/stepX)) + 1
-		for i := 0; i < stepsX; i++ {
-			xx := math.Min(float64(i)*stepX, hm.WidthMM)
-			if dir < 0 {
-				xx = hm.WidthMM - xx
+	for _, maxPassD := range passDepths {
+		dir := 1
+		started := false
+		for y := 0.0; y <= hm.HeightMM+1e-6; y += t.StepoverMM {
+			yy := math.Min(y, hm.HeightMM)
+			var rowPts []point3D
+
+			stepsX := int(math.Ceil(hm.WidthMM/stepX)) + 1
+			for i := 0; i < stepsX; i++ {
+				xx := math.Min(float64(i)*stepX, hm.WidthMM)
+				if dir < 0 {
+					xx = hm.WidthMM - xx
+				}
+				z := math.Max(sampleBallNoseZ(hm, xx, yy, toolR, cfg.MaxDepthMM), -maxPassD)
+				rowPts = append(rowPts, point3D{x: xx, y: yy, z: z})
 			}
-			z := sampleBallNoseZ(hm, xx, yy, toolR, cfg.MaxDepthMM)
-			rowPts = append(rowPts, point3D{x: xx, y: yy, z: z})
-		}
 
-		pruned := pruneCollinearZ(rowPts, 0.01)
-		if len(pruned) == 0 {
-			continue
+			pruned := pruneCollinearZ(rowPts, 0.01)
+			if len(pruned) == 0 {
+				continue
+			}
+			if !started {
+				fmt.Fprintf(b, "G0 Z%.3f\n", cfg.SafeZ)
+				fmt.Fprintf(b, "G0 X%.3f Y%.3f\n", pruned[0].x+cfg.OffsetXMM, pruned[0].y+cfg.OffsetYMM)
+				fmt.Fprintf(b, "G1 Z%.3f F%.1f\n", pruned[0].z, t.PlungeMMMin)
+				started = true
+			} else {
+				fmt.Fprintf(b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", pruned[0].x+cfg.OffsetXMM, pruned[0].y+cfg.OffsetYMM, pruned[0].z, t.FeedMMMin)
+			}
+			for _, pt := range pruned[1:] {
+				fmt.Fprintf(b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", pt.x+cfg.OffsetXMM, pt.y+cfg.OffsetYMM, pt.z, t.FeedMMMin)
+			}
+			dir = -dir
 		}
-		if !started {
-			fmt.Fprintf(b, "G0 Z%.3f\n", cfg.SafeZ)
-			fmt.Fprintf(b, "G0 X%.3f Y%.3f\n", pruned[0].x, pruned[0].y)
-			fmt.Fprintf(b, "G1 Z%.3f F%.1f\n", pruned[0].z, t.PlungeMMMin)
-			started = true
-		} else {
-			fmt.Fprintf(b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", pruned[0].x, pruned[0].y, pruned[0].z, t.FeedMMMin)
-		}
-		for _, pt := range pruned[1:] {
-			fmt.Fprintf(b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", pt.x, pt.y, pt.z, t.FeedMMMin)
-		}
-		dir = -dir
 	}
 }
 

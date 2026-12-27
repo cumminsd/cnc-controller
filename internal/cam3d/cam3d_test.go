@@ -108,3 +108,37 @@ f 4 1 5
 		t.Fatalf("expected Z-2.000 and Z-4.000 waterline slices, got:\n%s", nc)
 	}
 }
+
+func TestGenerateDropCutterHonorsStepdown(t *testing.T) {
+	obj := `
+v 0 0 0
+v 20 0 0
+v 20 20 -6
+v 0 20 -6
+f 1 2 3
+f 1 3 4
+`
+	m, err := mesh3d.ParseOBJ(strings.NewReader(obj))
+	if err != nil {
+		t.Fatal(err)
+	}
+	nc, err := cam3d.GenerateDropCutter(m, cam3d.DropCutterConfig{
+		Pattern:      cam3d.PatternGrid,
+		Cutter:       cam3d.Cutter{Type: cam3d.CutterSpherical, RadiusMM: 2.0},
+		StepoverMM:   5.0,
+		StepdownMM:   2.0,
+		SampleStepMM: 5.0,
+		SafeZ:        5.0,
+		FeedMMPerMin: 1200,
+		PlungeMMMin:  300,
+		SpindleRPM:   14000,
+	})
+	if err != nil {
+		t.Fatalf("GenerateDropCutter error: %v", err)
+	}
+	for _, want := range []string{"Z-2.000", "Z-4.000", "Z-6.000"} {
+		if !strings.Contains(nc, want) {
+			t.Fatalf("expected DropCutter stepdown %s, got:\n%s", want, nc)
+		}
+	}
+}

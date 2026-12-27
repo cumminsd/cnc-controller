@@ -372,3 +372,26 @@ func TestClosedLoopMultiPassDoesNotRetractBetweenDepthPasses(t *testing.T) {
 		t.Fatalf("expected <=4 SafeZ retracts (header, loop start, loop end, footer), got %d:\n%s", retractCount, nc)
 	}
 }
+
+func TestVCarveHonorsStepdown(t *testing.T) {
+	vbit := cam.Tool{
+		Number: 3, Name: "60deg V-Bit", Type: cam.ToolVBit,
+		DiameterMM: 12, AngleDeg: 60, StepdownMM: 2.0, StepoverPct: 50,
+		FeedMMMin: 800, PlungeMMMin: 200, SpindleRPM: 14000,
+	}
+	nc, err := cam.GenerateGCode(cam.Job{
+		SafeZ:  10,
+		Shapes: []importer.VectorShape{squareShape("sq", 0, 0, 30)},
+		Operations: []cam.Operation{
+			{Kind: cam.OpVCarve, ShapeIDs: []string{"sq"}, Tool: vbit, TargetDepthMM: 6.0},
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateGCode(VCarve): %v", err)
+	}
+	for _, want := range []string{"Z-2.000", "Z-4.000", "Z-6.000"} {
+		if !strings.Contains(nc, want) {
+			t.Fatalf("expected V-carve stepdown pass %s, got:\n%s", want, nc)
+		}
+	}
+}

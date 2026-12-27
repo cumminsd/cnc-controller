@@ -57,6 +57,14 @@ app.innerHTML = `
             </div>
           </div>
           <label class="cfg-field">Project Name <input id="proj-name-input" placeholder="Project Name" /></label>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button id="btn-design-choose-file" class="btn">Choose File…</button>
+            <span id="design-file-label" style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file selected</span>
+          </div>
+          <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg,.stl,.obj" style="display:none;" />
+          <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
+            Select an SVG, DXF, PNG, JPG, STL, or OBJ file.
+          </div>
         </div>
 
         <div id="design-stock-card" class="ui-section">
@@ -84,59 +92,26 @@ app.innerHTML = `
           <label class="cfg-field">Material <input id="stock-mat" placeholder="e.g. Walnut, Aluminum 6061" value="Plywood / Hardwood" /></label>
         </div>
 
-        <div class="ui-section">
-          <span class="ui-section-title">Design File</span>
-          <div style="display:flex; gap:8px; align-items:center;">
-            <button id="btn-design-choose-file" class="btn">Choose File…</button>
-            <span id="design-file-label" style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file selected</span>
-          </div>
-          <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg,.stl,.obj" style="display:none;" />
-          <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
-            Select an SVG, DXF, PNG, JPG, STL, or OBJ file, or enter text below.
-          </div>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <input id="cam-text-input" placeholder="Single-line text..." style="flex:1;" />
-            <input id="cam-text-height" type="number" step="2" value="20" title="Height (mm)" style="width:58px;" />
-            <button id="btn-cam-text" class="btn btn-icon" title="Generate single-line vector text">Text</button>
-          </div>
-        </div>
-
         <div id="cam-vector-fields" class="ui-section" style="display:none;">
           <span class="ui-section-title">2.5D CAM (SVG / DXF)</span>
           <label class="cfg-field">Tool
             <select id="cam-tool-select"></select>
           </label>
           <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:12px;"></div>
-          <select id="cam-op">
-            <option value="profile-outside">Profile (Outside)</option>
-            <option value="profile-inside">Profile (Inside)</option>
-            <option value="profile-on">On Path (Engrave / V-Bit)</option>
-            <option value="pocket">Pocket</option>
-            <option value="facing">Facing / Surfacing</option>
-            <option value="drill">Drill (Shape Centers)</option>
-            <option value="vcarve">V-Carve</option>
-          </select>
+          <label class="cfg-field">Operation
+            <select id="cam-op">
+              <option value="profile-outside">Profile (Outside)</option>
+              <option value="profile-inside">Profile (Inside)</option>
+              <option value="profile-on">On Path (Engrave / V-Bit)</option>
+              <option value="pocket">Pocket</option>
+              <option value="facing">Facing / Surfacing</option>
+              <option value="drill">Drill (Shape Centers)</option>
+              <option value="vcarve">V-Carve</option>
+            </select>
+          </label>
           <label class="cfg-field">Target Depth (mm)
             <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
           </label>
-        </div>
-
-        <div id="cam-transform-card" class="ui-section" style="display:none;">
-          <span class="ui-section-title">2D Model Transform (CW)</span>
-          <div class="cfg-grid-2">
-            <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
-            <label class="cfg-field">Rotate CW (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
-          </div>
-          <div class="cfg-grid-2">
-            <label class="cfg-field">Offset X (mm) <input id="tr-tx" type="number" step="1" value="0" /></label>
-            <label class="cfg-field">Offset Y (mm) <input id="tr-ty" type="number" step="1" value="0" /></label>
-          </div>
-          <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
-            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
-            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
-            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
-          </div>
-          <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
         </div>
 
         <div id="cam-raster-fields" class="ui-section" style="display:none;">
@@ -144,14 +119,14 @@ app.innerHTML = `
           <label class="cfg-field">Finish Tool
             <select id="raster-tool-select"></select>
           </label>
-          <div style="display:flex; gap:6px;">
-            <input id="raster-width" type="number" step="5" value="100" title="Width (mm)" placeholder="Width mm" />
-            <input id="raster-depth" type="number" step="0.5" value="6.0" title="Max Depth (mm)" placeholder="Max Z mm" />
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Width (mm) <input id="raster-width" type="number" step="5" min="1" value="100" /></label>
+            <label class="cfg-field">Height (mm) <input id="raster-height" type="number" step="5" min="1" value="100" /></label>
+            <label class="cfg-field">Max Depth <input id="raster-depth" type="number" step="0.5" min="0.1" value="6.0" /></label>
           </div>
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
             <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
           </label>
-          <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
         </div>
 
         <div id="cam-mesh-fields" class="ui-section" style="display:none;">
@@ -183,8 +158,26 @@ app.innerHTML = `
             <label class="cfg-field">Feed (mm/min) <input id="mesh-feed" type="number" step="100" value="1200" /></label>
             <label class="cfg-field">RPM <input id="mesh-rpm" type="number" step="500" value="14000" /></label>
           </div>
-          <button id="btn-mesh-gen" class="btn btn-primary">Generate 3D Toolpath</button>
         </div>
+
+        <div id="cam-transform-card" class="ui-section" style="display:none;">
+          <span class="ui-section-title">2D Model Transform (CW)</span>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
+            <label class="cfg-field">Rotate CW (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Offset X (mm) <input id="tr-tx" type="number" step="1" value="0" /></label>
+            <label class="cfg-field">Offset Y (mm) <input id="tr-ty" type="number" step="1" value="0" /></label>
+          </div>
+          <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
+          </div>
+        </div>
+
+        <button id="btn-design-generate" class="btn btn-primary" style="display:none; width:100%;">Generate Toolpath</button>
       </div>
 
       <div data-modes="tools" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto; overflow-x:hidden; min-width:0;">
@@ -422,13 +415,10 @@ app.innerHTML = `
 
     <!-- SIMULATE CENTER PANEL -->
     <div class="panel" data-modes="sim">
-      <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+      <div style="display:flex; align-items:center; gap:14px;">
         <strong>Simulation &amp; Material Removal</strong>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
-          <input id="sim-chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
-        </label>
-        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
-          <input id="sim-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
+          <input id="sim-chk-rapids" type="checkbox" style="width:auto;" /> Show Paths
         </label>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; width:auto;">
           Speed
@@ -440,9 +430,11 @@ app.innerHTML = `
             <option value="500">500%</option>
             <option value="1000">1000%</option>
             <option value="2500">2500%</option>
+            <option value="5000">5000%</option>
+            <option value="10000">10000%</option>
           </select>
         </label>
-        <span id="sim-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
+        <span id="sim-summary" style="margin-left:auto; font-size:13px; color:var(--text-muted); font-variant-numeric:tabular-nums; white-space:nowrap; text-align:right;">Ready</span>
       </div>
       <div id="sim-viewport" class="viewport-wrap">
         <div class="viewport-overlay" id="sim-bounds-badge">No G-code loaded</div>
@@ -550,28 +542,41 @@ app.innerHTML = `
           <label style="font-size:12px;">Stepdown (mm)
             <input id="cam-stepdown" type="number" step="0.5" value="3.0" />
           </label>
-          <label style="font-size:12px;">Holding Tabs (Count / Width mm)
-            <div style="display:flex; gap:6px;">
-              <input id="cam-tab-count" type="number" min="0" value="0" title="Tab Count" />
-              <input id="cam-tab-width" type="number" step="1" value="4" title="Tab Width (mm)" />
-            </div>
-          </label>
-          <label style="font-size:12px;">Ramp Lead-in Length (mm)
-            <input id="cam-ramp" type="number" step="1" min="0" value="0" />
-          </label>
-          <label style="font-size:12px;">Rest Machining Rough Tool (mm, 0 = off)
+          <label style="font-size:12px;">Roughing / Rest Tool (mm, 0 = off)
             <input id="cam-rest-diam" type="number" step="0.5" min="0" value="0" />
           </label>
-          <label style="font-size:12px;">Joinery Corner Fillets
-            <select id="cam-fillet">
-              <option value="">None</option>
-              <option value="dogbone">Dogbone</option>
-              <option value="tbone">T-Bone</option>
-            </select>
-          </label>
-          <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
-            <input id="cam-climb" type="checkbox" style="width:auto;" /> Climb Milling
-          </label>
+          <div id="cam-vector-only-params" style="display:flex; flex-direction:column; gap:10px;">
+            <label style="font-size:12px;">Holding Tabs (Count / Width mm)
+              <div style="display:flex; gap:6px;">
+                <input id="cam-tab-count" type="number" min="0" value="0" title="Tab Count" />
+                <input id="cam-tab-width" type="number" step="1" value="4" title="Tab Width (mm)" />
+              </div>
+            </label>
+            <label style="font-size:12px;">Ramp Lead-in Length (mm)
+              <input id="cam-ramp" type="number" step="1" min="0" value="0" />
+            </label>
+            <label style="font-size:12px;">Joinery Corner Fillets
+              <select id="cam-fillet">
+                <option value="">None</option>
+                <option value="dogbone">Dogbone</option>
+                <option value="tbone">T-Bone</option>
+              </select>
+            </label>
+            <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
+              <input id="cam-climb" type="checkbox" style="width:auto;" /> Climb Milling
+            </label>
+          </div>
+          <div id="cam-raster-only-params" style="display:none; flex-direction:column; gap:10px;">
+            <label style="font-size:12px;">Finish Stepover (%)
+              <input id="raster-stepover-pct" type="number" step="1" min="1" max="100" value="15" />
+            </label>
+            <label style="font-size:12px;">Roughing Skin Allowance (mm)
+              <input id="raster-skin" type="number" step="0.1" min="0" value="0.5" />
+            </label>
+            <label style="font-size:12px;">Height-Map Smooth Radius (px)
+              <input id="raster-smooth" type="number" step="1" min="0" max="10" value="1" />
+            </label>
+          </div>
         </div>
         <div id="design-params-hint" style="font-size:12px; color:var(--text-muted);">
           Parameters appear here once a design file is selected.
@@ -1108,9 +1113,13 @@ function updateControlStates(): void {
   const runGcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
 
   // Design / CAM
+  const kind = typeof activeProject === 'function' ? activeProject()?.sourceKind ?? 'none' : 'none';
   const checkedLayers = document.querySelectorAll('.cam-layer-chk:checked').length;
-  setDisabled('btn-cam-gen', importedShapes.length === 0 || checkedLayers === 0);
-  setDisabled('btn-raster-gen', rasterBase64.length === 0);
+  const canGenerate =
+    (kind === 'vector' && importedShapes.length > 0 && checkedLayers > 0) ||
+    (kind === 'raster' && rasterBase64.length > 0) ||
+    kind === 'mesh';
+  setDisabled('btn-design-generate', !canGenerate);
   setDisabled('btn-save-gcode', !designGcode);
   setDisabled('btn-design-to-sim', !designGcode);
   setDisabled('btn-design-to-run', !designGcode || currentMachineStatus === 'Run' || currentMachineStatus === 'Hold');
@@ -1358,6 +1367,18 @@ document.getElementById('run-gcode')!.addEventListener('input', () => {
 
 document.getElementById('cam-layers')!.addEventListener('change', updateControlStates);
 
+function formatDuration(sec: number): string {
+  if (!Number.isFinite(sec) || sec <= 0) return '0.0s';
+  if (sec < 60) return `${sec.toFixed(1)}s`;
+  const total = Math.round(sec);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const pad = (n: number) => String(n).padStart(2, '0');
+  if (h > 0) return `${h}h ${pad(m)}m ${pad(s)}s`;
+  return `${m}m ${pad(s)}s`;
+}
+
 function getSimSpeedPct(): number {
   return parseFloat((document.getElementById('sim-speed') as HTMLSelectElement).value) || 100;
 }
@@ -1405,10 +1426,10 @@ simViewport.onPlaybackProgress = (elapsedSec, totalSec, playing, direction, fast
   const tagStr = tags.length > 0 ? ` [${tags.join(' ')}]` : '';
 
   el.textContent = playing
-    ? `Sim${tagStr}: ${elapsedSec.toFixed(1)}s / ${totalSec.toFixed(1)}s | Gouges: ${lastGouges}`
+    ? `Sim${tagStr}: ${formatDuration(elapsedSec)} / ${formatDuration(totalSec)} | Gouges: ${lastGouges}`
     : paused
-      ? `Paused${tagStr}: ${elapsedSec.toFixed(1)}s / ${totalSec.toFixed(1)}s | Gouges: ${lastGouges}`
-      : `Est: ${totalSec.toFixed(1)}s | Gouges: ${lastGouges}`;
+      ? `Paused${tagStr}: ${formatDuration(elapsedSec)} / ${formatDuration(totalSec)} | Gouges: ${lastGouges}`
+      : `Est: ${formatDuration(totalSec)} | Gouges: ${lastGouges}`;
 };
 
 document.getElementById('sim-speed')!.addEventListener('change', () => {
@@ -1461,12 +1482,42 @@ function getActiveSimTool(): { type: string; diameterMm: number; angleDeg?: numb
   return { type: 'flat', diameterMm: 6.35 };
 }
 
+function applyDesignSimulation(sim: SimResult | null, badge: string): void {
+  const summary = sim
+    ? `Est: ${formatDuration(sim.totalDurationSec ?? 0)} | Gouges: ${sim.gougeWarnings?.length ?? 0}`
+    : 'Ready';
+  if (sim) {
+    designViewport.renderSimulation(sim, getActiveSimTool());
+  } else {
+    designViewport.clear();
+  }
+  document.getElementById('design-summary')!.textContent = summary;
+  document.getElementById('design-bounds-badge')!.textContent = badge;
+  const p = activeProject();
+  if (p) {
+    p.designSim = sim;
+    p.designSummary = summary;
+    p.designBoundsBadge = badge;
+  }
+}
+
 async function parseAndSimulate(play = false): Promise<void> {
   const gcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
   if (!gcode.trim()) {
     simViewport.clear();
-    document.getElementById('sim-summary')!.textContent = 'Ready';
-    document.getElementById('sim-bounds-badge')!.textContent = 'No G-code loaded';
+    const summary = 'Ready';
+    const badge = 'No G-code loaded';
+    const preflight = 'Run Parse & Simulate to inspect bounds and gouge checks.';
+    document.getElementById('sim-summary')!.textContent = summary;
+    document.getElementById('sim-bounds-badge')!.textContent = badge;
+    document.getElementById('sim-preflight')!.textContent = preflight;
+    const p = activeProject();
+    if (p) {
+      p.simSim = null;
+      p.simSummary = summary;
+      p.simBoundsBadge = badge;
+      p.simPreflight = preflight;
+    }
     return;
   }
   try {
@@ -1483,19 +1534,27 @@ async function parseAndSimulate(play = false): Promise<void> {
     simDirty = false;
     lastGouges = sim.gougeWarnings?.length ?? 0;
     const breakage = sim.breakageWarnings?.length ?? 0;
-    const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${lastGouges} | Breakage Risks: ${breakage}`;
-    document.getElementById('sim-summary')!.textContent = summary;
-    document.getElementById('sim-bounds-badge')!.textContent = data.boundsOk
+    const summary = `Est: ${formatDuration(sim.totalDurationSec)} | Gouges: ${lastGouges} | Breakage Risks: ${breakage}`;
+    const badge = data.boundsOk
       ? breakage > 0
         ? `⚠ ${breakage} Breakage Risk(s)`
         : 'Bounds OK'
       : `Bounds Warning: ${data.boundsError}`;
+    document.getElementById('sim-summary')!.textContent = summary;
+    document.getElementById('sim-bounds-badge')!.textContent = badge;
     let preflight = `${summary} | ${data.boundsOk ? 'Soft-limit bounds OK' : data.boundsError}`;
     if (breakage > 0 && sim.breakageWarnings) {
       preflight += `\n⚠ ${sim.breakageWarnings[0].message}`;
       notify(sim.breakageWarnings[0].message, 'warn');
     }
     document.getElementById('sim-preflight')!.textContent = preflight;
+    const p = activeProject();
+    if (p) {
+      p.simSim = sim;
+      p.simSummary = summary;
+      p.simBoundsBadge = badge;
+      p.simPreflight = preflight;
+    }
     if (play) {
       simViewport.startPlayback(getSimSpeedPct());
     }
@@ -1737,7 +1796,7 @@ async function loadRunGCode(gcode: string): Promise<void> {
     runViewport.renderSimulation(data.simulation);
     const gouges = data.simulation?.gougeWarnings?.length ?? 0;
     document.getElementById('run-summary')!.textContent =
-      `Est: ${(data.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
+      `Est: ${formatDuration(data.simulation?.totalDurationSec ?? 0)} | Gouges: ${gouges}`;
     document.getElementById('run-bounds-badge')!.textContent = data.boundsOk
       ? 'Bounds OK'
       : `Bounds Warning: ${data.boundsError}`;
@@ -3118,6 +3177,7 @@ function applyCamTool(t: ToolDefinition): void {
   setVal('cam-stepdown', t.stepdownMm);
   setVal('cam-feed', t.feedMmPerMin);
   setVal('cam-plunge', t.plungeMmPerMin);
+  if (t.stepoverPct > 0) setVal('raster-stepover-pct', t.stepoverPct);
 }
 
 function renderToolList(): void {
@@ -3214,6 +3274,10 @@ async function refreshTools(): Promise<void> {
 cfgToolFilter.addEventListener('change', () => renderToolList());
 camToolSelect.addEventListener('change', () => {
   const found = loadedTools.find((t) => t.id === camToolSelect.value);
+  if (found) applyCamTool(found);
+});
+rasterToolSelect.addEventListener('change', () => {
+  const found = loadedTools.find((t) => t.id === rasterToolSelect.value);
   if (found) applyCamTool(found);
 });
 
@@ -3420,14 +3484,12 @@ function renderLayerCheckboxes(shapes: ImportedShape[]): void {
 
 designViewport.setStockVisible(false);
 runViewport.setStockVisible(false);
+simViewport.setPathsVisible(false);
 document.getElementById('design-chk-rapids')!.addEventListener('change', (ev) => {
   designViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
 });
-document.getElementById('sim-chk-stock')!.addEventListener('change', (ev) => {
-  simViewport.setStockVisible((ev.target as HTMLInputElement).checked);
-});
 document.getElementById('sim-chk-rapids')!.addEventListener('change', (ev) => {
-  simViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
+  simViewport.setPathsVisible((ev.target as HTMLInputElement).checked);
 });
 document.getElementById('run-chk-rapids')!.addEventListener('change', (ev) => {
   runViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
@@ -3485,16 +3547,16 @@ document.getElementById('btn-reload-source')!.addEventListener('click', async ()
 function setDesignFileKind(kind: 'none' | 'vector' | 'raster' | 'mesh'): void {
   document.getElementById('design-hint')!.style.display = kind === 'none' ? 'block' : 'none';
   document.getElementById('cam-vector-fields')!.style.display = kind === 'vector' ? 'flex' : 'none';
-  document.getElementById('cam-transform-card')!.style.display = kind === 'vector' ? 'flex' : 'none';
-  document.getElementById('cam-vector-params')!.style.display = kind === 'vector' ? 'flex' : 'none';
+  document.getElementById('cam-transform-card')!.style.display = kind !== 'none' ? 'flex' : 'none';
+  document.getElementById('cam-vector-params')!.style.display = (kind === 'vector' || kind === 'raster') ? 'flex' : 'none';
+  document.getElementById('cam-vector-only-params')!.style.display = kind === 'vector' ? 'flex' : 'none';
+  document.getElementById('cam-raster-only-params')!.style.display = kind === 'raster' ? 'flex' : 'none';
   document.getElementById('cam-raster-fields')!.style.display = kind === 'raster' ? 'flex' : 'none';
   document.getElementById('cam-mesh-fields')!.style.display = kind === 'mesh' ? 'flex' : 'none';
+  document.getElementById('btn-design-generate')!.style.display = kind !== 'none' ? 'block' : 'none';
   const paramsHint = document.getElementById('design-params-hint')!;
   if (kind === 'none') {
     paramsHint.textContent = 'Parameters appear here once a design file is selected.';
-    paramsHint.style.display = 'block';
-  } else if (kind === 'raster') {
-    paramsHint.textContent = 'Raster relief uses a 3mm ball-nose finishing pass at 900 mm/min.';
     paramsHint.style.display = 'block';
   } else if (kind === 'mesh') {
     paramsHint.textContent = 'Configure 3D cutter geometry & DropCutter/Waterline parameters on the left.';
@@ -3548,6 +3610,18 @@ async function loadDesignPayload(
     importedShapes = [];
     designInUse = true;
     rasterBase64 = base64Content || '';
+    if (rasterBase64) {
+      const img = new Image();
+      img.onload = () => {
+        if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+          const w = valNum('raster-width', 100);
+          setVal('raster-height', Math.max(1, Math.round(w * (img.naturalHeight / img.naturalWidth))));
+        }
+      };
+      img.src = `data:image/png;base64,${rasterBase64}`;
+    }
+    const finishTool = loadedTools.find((t) => t.id === rasterToolSelect.value);
+    if (finishTool) applyCamTool(finishTool);
     setDesignFileKind('raster');
     document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     log(`Loaded raster image: ${fileName}`);
@@ -3630,7 +3704,7 @@ designFileInput.addEventListener('change', async (ev) => {
   await loadDesignPayload(sourcePath, file.name, await file.text());
 });
 
-document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
+async function generateVectorToolpath(): Promise<void> {
   const baseShapes = originalShapes.length > 0 ? originalShapes : importedShapes;
   if (baseShapes.length === 0) {
     log('Import an SVG or DXF file first');
@@ -3763,67 +3837,85 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
       stock: getActiveStock(),
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
-    designViewport.renderSimulation(res.simulation);
-    const gouges = res.simulation?.gougeWarnings?.length ?? 0;
-    document.getElementById('design-summary')!.textContent =
-      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
-    document.getElementById('design-bounds-badge')!.textContent = 'Toolpath Ready';
+    applyDesignSimulation(res.simulation, 'Toolpath Ready');
     log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`CAM error: ${(err as Error).message}`);
   }
-});
+}
 
-
-
-document.getElementById('btn-raster-gen')!.addEventListener('click', async () => {
+async function generateRasterToolpath(): Promise<void> {
   if (!rasterBase64) {
     log('Choose a PNG or JPEG height-map image first');
     return;
   }
   const widthMm = parseFloat((document.getElementById('raster-width') as HTMLInputElement).value) || 100;
+  const heightMm = parseFloat((document.getElementById('raster-height') as HTMLInputElement).value) || widthMm;
   const maxDepthMm = parseFloat((document.getElementById('raster-depth') as HTMLInputElement).value) || 6;
   const invert = (document.getElementById('raster-invert') as HTMLInputElement).checked;
 
   const finishTool = loadedTools.find((t) => t.id === rasterToolSelect.value);
   const safeZ = activeProfile?.safeZ ?? 10;
   const finishDiam = finishTool?.diameterMm ?? 3.0;
-  const stepoverMm = Math.max(0.2, finishDiam * ((finishTool?.stepoverPct ?? 15) / 100));
+  const stepoverPct = Math.max(1, Math.min(100, valNum('raster-stepover-pct', finishTool?.stepoverPct ?? 15)));
+  const stepoverMm = Math.max(0.2, finishDiam * (stepoverPct / 100));
+  const feed = valNum('cam-feed', finishTool?.feedMmPerMin ?? 900);
+  const plunge = valNum('cam-plunge', finishTool?.plungeMmPerMin ?? 250);
+  const stepdown = Math.max(0.2, valNum('cam-stepdown', 3.0));
+  const restDiam = Math.max(0, valNum('cam-rest-diam', 0));
+  const skinAllowanceMm = Math.max(0, valNum('raster-skin', 0.5));
+  const smoothRadius = Math.max(0, Math.round(valNum('raster-smooth', 1)));
 
   try {
     const res = await postJSON('/api/cam/raster', {
       sourcePath: currentSourcePath,
       imageBase64: rasterBase64,
-      options: { widthMm, heightMm: widthMm, invert, smoothRadius: 1 },
+      transform: {
+        scaleX: valNum('tr-scale', 1),
+        scaleY: valNum('tr-scale', 1),
+        rotateDeg: valNum('tr-rot', 0),
+        translateX: valNum('tr-tx', 0),
+        translateY: valNum('tr-ty', 0),
+        mirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
+        mirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
+        alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
+      },
+      options: { widthMm, heightMm, invert, smoothRadius },
       job: {
         safeZ,
         maxDepthMm,
-        skinAllowanceMm: 0.5,
+        skinAllowanceMm,
+        roughTool: restDiam > 0 ? {
+          number: 2,
+          diameterMm: restDiam,
+          stepdownMm: stepdown,
+          stepoverMm: Math.max(0.5, restDiam * 0.4),
+          feedMmPerMin: feed,
+          plungeMmPerMin: plunge,
+          spindleRpm: finishTool?.spindleRpm ?? 16000,
+        } : undefined,
         finishTool: {
           number: finishTool?.number ?? 1,
           diameterMm: finishDiam,
+          stepdownMm: stepdown,
           stepoverMm,
-          feedMmPerMin: finishTool?.feedMmPerMin ?? 900,
-          plungeMmPerMin: finishTool?.plungeMmPerMin ?? 250,
+          feedMmPerMin: feed,
+          plungeMmPerMin: plunge,
           spindleRpm: finishTool?.spindleRpm ?? 16000,
         },
       },
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
-    designViewport.renderSimulation(res.simulation);
-    const gouges = res.simulation?.gougeWarnings?.length ?? 0;
-    document.getElementById('design-summary')!.textContent =
-      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
-    document.getElementById('design-bounds-badge')!.textContent = 'Relief Ready';
+    applyDesignSimulation(res.simulation, 'Relief Ready');
     log(`Generated ${res.gcode.split('\n').length} lines of relief G-code`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`Raster CAM error: ${(err as Error).message}`);
   }
-});
+}
 
 // --- TOOLS / WIZARDS ---
 document.querySelectorAll<HTMLButtonElement>('.wiz-tab').forEach((btn) => {
@@ -3885,7 +3977,7 @@ document.getElementById('btn-wiz-surf-gen')!.addEventListener('click', async () 
     });
     (document.getElementById('tools-gcode') as HTMLTextAreaElement).value = res.gcode;
     toolsViewport.renderSimulation(res.simulation);
-    document.getElementById('tools-summary')!.textContent = `Surfacing ${w}x${h}mm | Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s`;
+    document.getElementById('tools-summary')!.textContent = `Surfacing ${w}x${h}mm | Est: ${formatDuration(res.simulation?.totalDurationSec ?? 0)}`;
     document.getElementById('tools-overlay')!.textContent = 'Surfacing Pass Ready';
     log(`Generated wasteboard surfacing pass (${res.gcode.split('\n').length} lines)`);
   } catch (err) {
@@ -4110,10 +4202,20 @@ document.getElementById('btn-hm-apply')!.addEventListener('click', async () => {
 });
 
 // --- 3D MESH CAM, TEXT, TRANSFORM & POST-PROCESSING ---
-document.getElementById('btn-mesh-gen')!.addEventListener('click', async () => {
+async function generateMeshToolpath(): Promise<void> {
   try {
     const res = await postJSON('/api/cam/mesh-generate', {
       sourcePath: currentSourcePath,
+      transform: {
+        scaleX: valNum('tr-scale', 1),
+        scaleY: valNum('tr-scale', 1),
+        rotateDeg: valNum('tr-rot', 0),
+        translateX: valNum('tr-tx', 0),
+        translateY: valNum('tr-ty', 0),
+        mirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
+        mirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
+        alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
+      },
       strategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
       cutter: {
         type: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
@@ -4128,38 +4230,23 @@ document.getElementById('btn-mesh-gen')!.addEventListener('click', async () => {
       spindleRpm: valNum('mesh-rpm', 14000),
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
-    designViewport.renderSimulation(res.simulation);
-    document.getElementById('design-summary')!.textContent =
-      `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${res.simulation?.gougeWarnings?.length ?? 0}`;
-    document.getElementById('design-bounds-badge')!.textContent = '3D Toolpath Ready';
+    applyDesignSimulation(res.simulation, '3D Toolpath Ready');
     log(`Generated ${res.gcode.split('\n').length} lines of 3D mesh G-code`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`3D mesh CAM error: ${(err as Error).message}`);
   }
-});
+}
 
-document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
-  const text = (document.getElementById('cam-text-input') as HTMLInputElement).value;
-  if (!text.trim()) return;
-  const heightMm = valNum('cam-text-height', 20);
-  try {
-    const res = await postJSON('/api/cam/text', { text, heightMm });
-    originalShapes = res.shapes || [];
-    importedShapes = originalShapes;
-    resetTransformInputs();
-    designInUse = true;
-    setDesignFileKind('vector');
-    (document.getElementById('cam-op') as HTMLSelectElement).value = 'profile-on';
-    renderLayerCheckboxes(importedShapes);
-    document.getElementById('design-file-label')!.textContent = `Text: "${text}"`;
-    document.getElementById('design-summary')!.textContent = `Generated ${importedShapes.length} text strokes`;
-    log(`Generated ${importedShapes.length} single-line text strokes for "${text}"`);
-    markActiveProjectDirty();
-    updateControlStates();
-  } catch (err) {
-    log(`Text CAM error: ${(err as Error).message}`);
+document.getElementById('btn-design-generate')!.addEventListener('click', async () => {
+  const kind = activeProject()?.sourceKind ?? 'none';
+  if (kind === 'vector') {
+    await generateVectorToolpath();
+  } else if (kind === 'raster') {
+    await generateRasterToolpath();
+  } else if (kind === 'mesh') {
+    await generateMeshToolpath();
   }
 });
 
@@ -4332,7 +4419,7 @@ document.getElementById('btn-rot-gen')!.addEventListener('click', async () => {
     });
     (document.getElementById('tools-gcode') as HTMLTextAreaElement).value = res.gcode;
     toolsViewport.renderSimulation(res.simulation);
-    document.getElementById('tools-summary')!.textContent = `G93 Rotary Surfacing | Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s`;
+    document.getElementById('tools-summary')!.textContent = `G93 Rotary Surfacing | Est: ${formatDuration(res.simulation?.totalDurationSec ?? 0)}`;
     document.getElementById('tools-overlay')!.textContent = 'Rotary Surfacing Ready';
     log(`Generated G93 rotary surfacing (${res.gcode.split('\n').length} lines)`);
   } catch (err) {
@@ -4410,10 +4497,6 @@ document.getElementById('btn-stats-clear')!.addEventListener('click', async () =
   await refreshStats();
 });
 
-const initialMode = new URLSearchParams(location.search).get('remote') === '1' ? 'run' : 'design';
-setMode(initialMode);
-updateControlStates();
-
 // --- MULTI-PROJECT WORKSPACE (.cncproj) ---
 interface ProjectStock {
   shape: 'rectangle' | 'circle' | 'cylinder';
@@ -4441,6 +4524,13 @@ interface ProjectWorkspace {
   params: Record<string, any>;
   designGCode: string;
   simGCode: string;
+  designSim?: SimResult | null;
+  designSummary?: string;
+  designBoundsBadge?: string;
+  simSim?: SimResult | null;
+  simSummary?: string;
+  simBoundsBadge?: string;
+  simPreflight?: string;
 }
 
 function makeDefaultProject(name = 'Untitled 1'): ProjectWorkspace {
@@ -4474,6 +4564,10 @@ function makeDefaultProject(name = 'Untitled 1'): ProjectWorkspace {
 let projects: ProjectWorkspace[] = [makeDefaultProject('Project 1')];
 let activeProjectId = projects[0].id;
 getActiveProjectDirty = () => Boolean(activeProject()?.dirty);
+
+const initialMode = new URLSearchParams(location.search).get('remote') === '1' ? 'run' : 'design';
+setMode(initialMode);
+updateControlStates();
 
 function activeProject(): ProjectWorkspace {
   return projects.find((p) => p.id === activeProjectId) || projects[0];
@@ -4520,8 +4614,12 @@ function captureParamsFromUI(): Record<string, any> {
     trAlign: (document.getElementById('tr-align') as HTMLInputElement).checked,
     rasterToolId: rasterToolSelect.value,
     rasterWidth: valNum('raster-width', 100),
+    rasterHeight: valNum('raster-height', 100),
     rasterDepth: valNum('raster-depth', 6),
     rasterInvert: (document.getElementById('raster-invert') as HTMLInputElement).checked,
+    rasterStepoverPct: valNum('raster-stepover-pct', 15),
+    rasterSkin: valNum('raster-skin', 0.5),
+    rasterSmooth: valNum('raster-smooth', 1),
     meshStrategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
     meshCutterType: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
     meshRadius: valNum('mesh-radius', 3),
@@ -4562,8 +4660,12 @@ function restoreParamsToUI(params?: Record<string, any>): void {
   (document.getElementById('tr-align') as HTMLInputElement).checked = Boolean(params.trAlign);
   if (params.rasterToolId && loadedTools.some((t) => t.id === params.rasterToolId)) setVal('raster-tool-select', params.rasterToolId);
   if (params.rasterWidth != null) setVal('raster-width', params.rasterWidth);
+  if (params.rasterHeight != null) setVal('raster-height', params.rasterHeight);
   if (params.rasterDepth != null) setVal('raster-depth', params.rasterDepth);
   (document.getElementById('raster-invert') as HTMLInputElement).checked = Boolean(params.rasterInvert);
+  if (params.rasterStepoverPct != null) setVal('raster-stepover-pct', params.rasterStepoverPct);
+  if (params.rasterSkin != null) setVal('raster-skin', params.rasterSkin);
+  if (params.rasterSmooth != null) setVal('raster-smooth', params.rasterSmooth);
   if (params.meshStrategy) setVal('mesh-strategy', params.meshStrategy);
   if (params.meshCutterType) setVal('mesh-cutter-type', params.meshCutterType);
   if (params.meshRadius != null) setVal('mesh-radius', params.meshRadius);
@@ -4655,10 +4757,53 @@ function activateProject(id: string, skipSave = false): void {
   restoreParamsToUI(p.params);
   (document.getElementById('design-gcode') as HTMLTextAreaElement).value = p.designGCode || '';
   (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = p.simGCode || '';
-  designViewport.clear();
-  simViewport.clear();
-  if (p.simGCode.trim()) {
-    void parseAndSimulate(false);
+
+  if (p.designSim) {
+    designViewport.renderSimulation(p.designSim, getActiveSimTool());
+    document.getElementById('design-summary')!.textContent = p.designSummary || 'Ready';
+    document.getElementById('design-bounds-badge')!.textContent = p.designBoundsBadge || 'Toolpath Ready';
+  } else {
+    designViewport.clear();
+    document.getElementById('design-summary')!.textContent = 'Ready';
+    document.getElementById('design-bounds-badge')!.textContent = p.designGCode.trim() ? 'Toolpath Loaded' : 'No toolpath';
+    if (p.designGCode.trim()) {
+      void (async () => {
+        try {
+          const tool = getActiveSimTool();
+          const parsed = await postJSON('/api/gcode/parse', {
+            gcode: p.designGCode,
+            stock: getActiveStock(),
+            toolRadiusMm: tool.diameterMm * 0.5,
+            tool,
+            limits: activeProfile?.limits,
+          });
+          if (activeProjectId === p.id) {
+            applyDesignSimulation(parsed.simulation, 'Toolpath Ready');
+          } else {
+            p.designSim = parsed.simulation;
+          }
+        } catch {
+          // Ignore preview parse errors on project switch
+        }
+      })();
+    }
+  }
+
+  if (p.simSim) {
+    simViewport.renderSimulation(p.simSim, getActiveSimTool());
+    document.getElementById('sim-summary')!.textContent = p.simSummary || 'Ready';
+    document.getElementById('sim-bounds-badge')!.textContent = p.simBoundsBadge || 'Bounds OK';
+    document.getElementById('sim-preflight')!.textContent =
+      p.simPreflight || 'Run Parse & Simulate to inspect bounds and gouge checks.';
+  } else {
+    simViewport.clear();
+    if (p.simGCode.trim()) {
+      void parseAndSimulate(false);
+    } else {
+      document.getElementById('sim-summary')!.textContent = 'Ready';
+      document.getElementById('sim-bounds-badge')!.textContent = 'No G-code loaded';
+      document.getElementById('sim-preflight')!.textContent = 'Run Parse & Simulate to inspect bounds and gouge checks.';
+    }
   }
   renderProjectTabs();
   updateControlStates();
@@ -4905,10 +5050,7 @@ async function applyOpenedProjectToTab(opened: ProjectWorkspace): Promise<void> 
         toolRadiusMm: 3.0,
         limits: activeProfile?.limits,
       });
-      designViewport.renderSimulation(parsed.simulation);
-      document.getElementById('design-summary')!.textContent =
-        `Est: ${(parsed.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${parsed.simulation?.gougeWarnings?.length ?? 0}`;
-      document.getElementById('design-bounds-badge')!.textContent = 'Toolpath Loaded';
+      applyDesignSimulation(parsed.simulation, 'Toolpath Loaded');
     } catch {
       // Ignore preview parse errors on open
     }

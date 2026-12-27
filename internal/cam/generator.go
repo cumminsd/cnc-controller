@@ -474,16 +474,19 @@ func emitVCarve(b *strings.Builder, safeZ float64, op Operation, shapeMap map[st
 		angle = 60
 	}
 	halfRad := (angle * 0.5) * math.Pi / 180.0
-	inset := op.TargetDepthMM * math.Tan(halfRad)
+	depths := depthPasses(op.TargetDepthMM, op.Tool.StepdownMM)
 
 	for _, sh := range shapes {
-		paths, err := clipper2.OffsetPaths([]clipper2.Path{sh.Points}, -inset, clipper2.JoinMiter, clipper2.EndPolygon, 2.0, clipperScale)
-		if err != nil {
-			return err
-		}
-		for _, p := range paths {
-			if len(p) >= 2 {
-				emitLoopWithRampAndTabs(b, safeZ, p, true, -op.TargetDepthMM, op.Tool, 0, TabConfig{})
+		for _, z := range depths {
+			inset := (-z) * math.Tan(halfRad)
+			paths, err := clipper2.OffsetPaths([]clipper2.Path{sh.Points}, -inset, clipper2.JoinMiter, clipper2.EndPolygon, 2.0, clipperScale)
+			if err != nil {
+				return err
+			}
+			for _, p := range paths {
+				if len(p) >= 2 {
+					emitLoopWithRampAndTabs(b, safeZ, p, true, z, op.Tool, 0, TabConfig{})
+				}
 			}
 		}
 	}

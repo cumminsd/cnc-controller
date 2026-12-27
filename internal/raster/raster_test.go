@@ -129,3 +129,30 @@ func TestRasterValidationFailsFast(t *testing.T) {
 		t.Fatal("expected error for WidthMM <= 0")
 	}
 }
+
+func TestRasterFinishHonorsStepdownWithoutRoughTool(t *testing.T) {
+	data := encodeTestPNG(8, 8, func(x, y int) uint8 { return 0 }) // black = full depth
+	hm, err := raster.LoadHeightMap(bytes.NewReader(data), raster.Options{
+		WidthMM: 10, HeightMM: 10, SmoothRadius: 0,
+	})
+	if err != nil {
+		t.Fatalf("LoadHeightMap() error = %v", err)
+	}
+
+	nc, err := raster.GenerateGCode(hm, raster.JobConfig{
+		SafeZ:      10,
+		MaxDepthMM: 6.0,
+		FinishTool: raster.ToolConfig{
+			Number: 1, DiameterMM: 3.0, StepdownMM: 2.0, StepoverMM: 2.0,
+			FeedMMMin: 800, PlungeMMMin: 250, SpindleRPM: 16000,
+		},
+	})
+	if err != nil {
+		t.Fatalf("GenerateGCode() error = %v", err)
+	}
+	for _, want := range []string{"Z-2.000", "Z-4.000", "Z-6.000"} {
+		if !strings.Contains(nc, want) {
+			t.Fatalf("expected finish pass stepdown %s, got:\n%s", want, nc)
+		}
+	}
+}

@@ -123,3 +123,69 @@ func (h *HeightMap) SampleNormalized(xMM, yMM float64) float64 {
 	bot := v01*(1-tx) + v11*tx
 	return top*(1-ty) + bot*ty
 }
+
+// Transform applies scale, in-place mirror X/Y, and clockwise rotation to the HeightMap.
+func (h *HeightMap) Transform(scale, rotateDegCW float64, mirrorX, mirrorY bool) {
+	if h == nil || h.Cols < 2 || h.Rows < 2 {
+		return
+	}
+	if scale > 0 && math.Abs(scale-1.0) > 1e-6 {
+		h.WidthMM *= scale
+		h.HeightMM *= scale
+	}
+	if mirrorX {
+		for r := 0; r < h.Rows; r++ {
+			for c := 0; c < h.Cols/2; c++ {
+				a, b := r*h.Cols+c, r*h.Cols+(h.Cols-1-c)
+				h.Values[a], h.Values[b] = h.Values[b], h.Values[a]
+			}
+		}
+	}
+	if mirrorY {
+		for r := 0; r < h.Rows/2; r++ {
+			for c := 0; c < h.Cols; c++ {
+				a, b := r*h.Cols+c, (h.Rows-1-r)*h.Cols+c
+				h.Values[a], h.Values[b] = h.Values[b], h.Values[a]
+			}
+		}
+	}
+	if math.Abs(rotateDegCW) > 1e-4 {
+		// Clockwise rotation by rotateDegCW: inverse map (dx, dy) -> (dx*cos(-a) - dy*sin(-a), ...)
+		rad := -rotateDegCW * math.Pi / 180.0
+		cosA, sinA := math.Cos(rad), math.Sin(rad)
+		newW := math.Abs(h.WidthMM*cosA) + math.Abs(h.HeightMM*sinA)
+		newH := math.Abs(h.WidthMM*sinA) + math.Abs(h.HeightMM*cosA)
+		newCols := int(math.Max(2, math.Round(newW/math.Max(0.1, h.WidthMM/float64(h.Cols)))))
+		newRows := int(math.Max(2, math.Round(newH/math.Max(0.1, h.HeightMM/float64(h.Rows)))))
+		if newCols > 2000 {
+			newCols = 2000
+		}
+		if newRows > 2000 {
+			newRows = 2000
+		}
+		newVals := make([]float64, newCols*newRows)
+		oldCx, oldCy := h.WidthMM*0.5, h.HeightMM*0.5
+		newCx, newCy := newW*0.5, newH*0.5
+		for r := 0; r < newRows; r++ {
+			wy := newH * (1.0 - float64(r)/float64(newRows-1))
+			dy := wy - newCy
+			for c := 0; c < newCols; c++ {
+				wx := newW * (float64(c) / float64(newCols-1))
+				dx := wx - newCx
+				// Inverse rotate (+rad is CCW, which undoes CW -rad)
+				sx := oldCx + dx*cosA + dy*sinA
+				sy := oldCy - dx*sinA + dy*cosA
+				if sx >= 0 && sx <= h.WidthMM && sy >= 0 && sy <= h.HeightMM {
+					newVals[r*newCols+c] = h.SampleNormalized(sx, sy)
+				} else {
+					newVals[r*newCols+c] = 1.0 // Top of stock (uncut)
+				}
+			}
+		}
+		h.Cols = newCols
+		h.Rows = newRows
+		h.WidthMM = newW
+		h.HeightMM = newH
+		h.Values = newVals
+	}
+}
