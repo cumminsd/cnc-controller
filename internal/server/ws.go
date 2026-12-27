@@ -17,7 +17,11 @@ type wsClient struct {
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+	patterns := []string{"wails.localhost", "127.0.0.1:*", "localhost:*"}
+	if r.Host != "" {
+		patterns = append(patterns, r.Host)
+	}
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: patterns})
 	if err != nil {
 		s.logger.Debug("websocket accept failed", "err", err)
 		return

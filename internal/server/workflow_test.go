@@ -88,7 +88,7 @@ func TestWorkflowConnectedMachineProbingHeightMapRemoteAndStats(t *testing.T) {
 		t.Fatalf("connect failed (%d): %s", rec.Code, rec.Body.String())
 	}
 	defer func() {
-		_ = doJSON(t, h, http.MethodPost, "/api/machine/disconnect", nil)
+		_ = doJSON(t, h, http.MethodPost, "/api/machine/disconnect", map[string]any{"sessionId": "s-e2e"})
 	}()
 
 	// 2. Macros CRUD
@@ -116,8 +116,8 @@ func TestWorkflowConnectedMachineProbingHeightMapRemoteAndStats(t *testing.T) {
 		{"/api/machine/jog", map[string]any{"sessionId": "s-e2e", "x": 1, "y": 1, "a": 15, "feed": 1200}},
 		{"/api/machine/realtime", map[string]any{"sessionId": "s-e2e", "cmd": "feed+10"}},
 		{"/api/machine/realtime", map[string]any{"sessionId": "s-e2e", "cmd": "jog-cancel"}},
-		{"/api/remote/action", map[string]any{"action": "jog-a+", "stepMm": 5}},
-		{"/api/remote/action", map[string]any{"action": "zero-all"}},
+		{"/api/remote/action", map[string]any{"sessionId": "s-e2e", "action": "jog-a+", "stepMm": 5}},
+		{"/api/remote/action", map[string]any{"sessionId": "s-e2e", "action": "zero-all"}},
 		{"/api/machine/trace-outline", map[string]any{
 			"sessionId": "s-e2e",
 			"config":    map[string]any{"minX": 0, "minY": 0, "maxX": 20, "maxY": 20, "safeZ": 5, "feedMmPerMin": 1200},
@@ -306,5 +306,66 @@ func TestWorkflow3DMeshTextTransformTileBacklashAndSTLOpen(t *testing.T) {
 	})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("gcode/backlash failed (%d): %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSessionLockEnforcementAndInputValidation(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	sim := grblsim.New(grblsim.Config{TickInterval: 5 * time.Millisecond, SpeedPct: 500})
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { _ = sim.Serve(ctx, ln) }()
+
+	srv, err := server.New(server.Config{
+		Addr:      "127.0.0.1:0",
+		Version:   "0.1.0-test",
+		Assets:    fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<h1>ok</h1>")}},
+		DialTCP:   controller.OpenTCP,
+		ListPorts: func() ([]string, error) { return nil, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := srv.Handler()
+
+	rec := doJSON(t, h, http.MethodPost, "/api/machine/connect", map[string]any{
+		"sessionId": "owner-sess",
+		"kind":      "tcp",
+		"target":    ln.Addr().String(),
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("connect failed (%d): %s", rec.Code, rec.Body.String())
+	}
+
+	// Missing or mismatched sessionId must be rejected on remote/action, sd list, and disconnect.
+	if r := doJSON(t, h, http.MethodPost, "/api/remote/action", map[string]any{"action": "zero-all"}); r.Code == http.StatusOK {
+		t.Fatalf("expected remote/action without sessionId to be rejected, got 200")
+	}
+	if r := doJSON(t, h, http.MethodPost, "/api/remote/action", map[string]any{"sessionId": "wrong", "action": "zero-all"}); r.Code == http.StatusOK {
+		t.Fatalf("expected remote/action with wrong sessionId to be rejected, got 200")
+	}
+	if r := doJSON(t, h, http.MethodGet, "/api/machine/sd", nil); r.Code != http.StatusForbidden {
+		t.Fatalf("expected GET /api/machine/sd without sessionId to return 403, got %d", r.Code)
+	}
+	if r := doJSON(t, h, http.MethodPost, "/api/machine/disconnect", map[string]any{"sessionId": "wrong"}); r.Code != http.StatusForbidden {
+		t.Fatalf("expected disconnect with wrong sessionId to return 403, got %d", r.Code)
+	}
+
+	// Control characters in SD filename must be rejected.
+	if r := doJSON(t, h, http.MethodPost, "/api/machine/sd/run", map[string]any{"sessionId": "owner-sess", "file": "job.nc\n$H"}); r.Code != http.StatusBadRequest {
+		t.Fatalf("expected sd/run with newline to return 400, got %d", r.Code)
+	}
+
+	// Owner session passes SessionLock on SD list (grblsim returns GRBL error:3 for $F) and disconnects cleanly.
+	if r := doJSON(t, h, http.MethodGet, "/api/machine/sd?sessionId=owner-sess", nil); r.Code == http.StatusForbidden {
+		t.Fatalf("expected GET /api/machine/sd with owner sessionId to pass SessionLock, got 403: %s", r.Body.String())
+	}
+	if r := doJSON(t, h, http.MethodPost, "/api/machine/disconnect", map[string]any{"sessionId": "owner-sess"}); r.Code != http.StatusOK {
+		t.Fatalf("expected disconnect with owner sessionId to return 200, got %d: %s", r.Code, r.Body.String())
 	}
 }

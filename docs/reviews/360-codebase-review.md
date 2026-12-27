@@ -61,15 +61,13 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
   - `frontend/src/main.ts` (`btn-wiz-cal-jog`) posts `{ dx, dy, dz }` to `/api/machine/jog`, whereas `handleJog` decodes `{ x, y, z, a }`.
 - **How to Fix:** Return `bounds` from `handleInspectGCode` (or call `/api/gcode/parse`), send `{ x, y, z }` in `btn-wiz-cal-jog`, and introduce a typed `api.ts` client.
 
-### 8. **[SECURITY]** Unauthenticated HTTP/WebSocket API & Missing Origin/CSRF Checks
-- **Where:** `internal/server/server.go` (`handleWS` line 1693 with `InsecureSkipVerify: true`, all `/api/*` routes).
-- **Why:** When bound to `0.0.0.0` (kiosk/remote mode) or `127.0.0.1`, any LAN device or malicious browser tab can connect, jog/home the CNC, stream G-code, overwrite EEPROM, or trigger OTA updates.
-- **How to Fix:** Add bearer/session token auth middleware for `/api/*` and `/ws`, and enforce strict `OriginPatterns` on `websocket.Accept`.
+### 8. **[SECURITY]** 🔄 Partially Fixed — Unauthenticated HTTP/WebSocket API & Origin/CSRF Checks
+- **Done:** Replaced `InsecureSkipVerify: true` on `/ws` (`internal/server/ws.go`) with explicit `OriginPatterns` (`wails.localhost`, `127.0.0.1:*`, `localhost:*`, `r.Host`), tested in `TestWebSocketOriginCheck`; added `X-Content-Type-Options: nosniff` and `X-Frame-Options: SAMEORIGIN` headers (`internal/server/observability.go`).
+- **Remaining:** Add bearer/session token auth middleware for `/api/*` and `/ws` when bound to non-loopback addresses.
 
-### 9. **[SECURITY / ARCH]** Exclusive `SessionLock` Bypass in Remote/SD/Disconnect Endpoints
-- **Where:** `internal/server/server.go` (`handleRemoteAction`, `handleSDList`, `handleDisconnect`).
-- **Why:** `handleRemoteAction` and `handleSDList` fall back to `s.activeSessionID` when `req.SessionID` is empty, `handleDisconnect` does not check `sessionId`, and `s.activeSessionID` is never cleared on disconnect.
-- **How to Fix:** Require an explicit, validated `sessionId` on all machine-mutating endpoints (including `disconnect`, `sd`, and `remote/action`), and clear `s.activeSessionID` on disconnect.
+### 9. **[SECURITY / ARCH]** ✅ Fixed — Exclusive `SessionLock` Bypass in Remote/SD/Disconnect Endpoints
+- **Where:** `internal/server/routes_machine.go` (`handleRemoteAction`, `handleSDList`, `handleDisconnect`), `frontend/src/main.ts`, `internal/server/workflow_test.go`.
+- **Fix:** Removed `s.activeSessionID` fallbacks in `handleRemoteAction` and `handleSDList`, enforced `sessionId` validation on `handleDisconnect`, and verified with `TestSessionLockEnforcementAndInputValidation`.
 
 ### 10. **[SECURITY]** Arbitrary File Read/Write via `/api/gcode/inspect` and `/api/projects/*`
 - **Where:** `internal/server/server.go`: `handleInspectGCode` (`os.ReadFile(meta.SourcePath)`), `handleProjectOpen` (`project.LoadFile(req.Path)`), `handleProjectSave` (`os.WriteFile(req.Project.FilePath)`).
@@ -82,8 +80,8 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - **How to Fix:** Build DOM nodes with `document.createElement` + `.textContent` or apply a strict `escapeHTML` helper.
 
 ### 12. **[ARCH / QUALITY]** 🔄 Partially Fixed — Monolithic `Server` & `main.ts` + Go/TS Carving Duplication
-- **Done:** Split `internal/server/server.go` into 6 domain files (`server.go`, `ws.go`, `routes_machine.go`, `routes_cam.go`, `routes_stores.go`, `routes_files.go`) with scoped `heightMapMu` / `meshMu`; extracted `frontend/src/api.ts`.
-- **Remaining:** Further split `frontend/src/main.ts` into panel modules; move live-carving math in `frontend/src/viewer.ts` to Go-computed height-field deltas.
+- **Done:** Split `internal/server/server.go` into 6 domain files (`server.go`, `ws.go`, `routes_machine.go`, `routes_cam.go`, `routes_stores.go`, `routes_files.go`) with scoped `heightMapMu` / `meshMu`; extracted `frontend/src/api.ts` and `frontend/src/layout.ts` (1,098-line app shell).
+- **Remaining:** Further split `frontend/src/main.ts` panel handlers into modules; move live-carving math in `frontend/src/viewer.ts` to Go-computed height-field deltas.
 
 ### 13. **[OBS]** ✅ Fixed — Graceful Shutdown, Structured Logging (`slog`), and Persistence Error Handling
 - **Where:** `cmd/cnc-controller/main.go`, `internal/server/server.go` (`ListenAndServe`, `handleStream` with `context.Background()`, `broadcastJSON`), `internal/stats/store.go:81-83` (ignores `json.Unmarshal` error).
@@ -91,8 +89,8 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - **How to Fix:** Add `signal.NotifyContext` + `http.Server.Shutdown(ctx)`, inject `*slog.Logger` across backend packages, wrap `s.mux` with request-logging + panic-recovery middleware, and log/surface persistence errors.
 
 ### 14. **[TESTING]** 🔄 Partially Fixed — Frontend Unit Tests & Safety-Critical Controller / Server Tests Added
-- **Done:** Added `node --test` TypeScript unit tests (`frontend/src/api.test.ts` wired into `task test`); added controller tests (`SafeGoToXYZero`, >128-byte line rejection, `ResumeToolChange` guard, `readLoop` EOF disconnect, `ProbeCorner` failure, `CompleteToolChangeReZero`), server project/diagnostics tests, `mesh3d` transform/KDTree tests + `BenchmarkBuildKDTree`, and deterministic polling in `grblsim/sim_test.go`.
-- **Remaining:** Add Playwright E2E smoke tests, `DetectLimits` unit tests, and `/ws` + `/api/updater/apply` HTTP tests.
+- **Done:** Added `node --test` TypeScript unit tests (`frontend/src/api.test.ts` wired into `task test`); added controller tests (`SafeGoToXYZero`, >128-byte line rejection, `ResumeToolChange` guard, `readLoop` EOF disconnect, `ProbeCorner` failure, `CompleteToolChangeReZero`, `DetectLimits` in `limits_test.go`), server project/diagnostics/`/ws` origin/`/api/updater/apply` tests, `mesh3d` transform/KDTree tests + `BenchmarkBuildKDTree`, and deterministic polling in `grblsim/sim_test.go`.
+- **Remaining:** Add Playwright E2E smoke tests.
 
 ---
 
@@ -106,9 +104,9 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - ✅ **Reduce G-code `Parse` / `ApplyBacklash` / `TileGCode` allocations & `<textarea>` DOM freezes:** Reuse scratch `word` slices in `parser.go`, stream `ApplyBacklash` with `bufio.Scanner`, cull segments by tile AABB (supporting arcs) in `TileGCode`, and avoid `.split('\n')` in `main.ts` + `.trim()` in `updateControlStates`.
 
 ### Security
-- ✅ **Enforce `StreamLines` mutual exclusion:** Added `streamCancel != nil` guard in `internal/controller/controller.go` so concurrent `StreamLines` calls are rejected cleanly. *(Remaining: pre-stream `CheckBounds`, `\r`/`\n` rejection in `handleSDRun`, `NaN`/`Inf` check in `handleJog`.)*
-- **Harden CGo boundary (`clipper2.go`, `shim.cpp`):** Check `malloc`/`calloc` for `nil`, wrap `extern "C"` bodies in `try/catch`, and guard `int64` coordinate scaling overflow.
-- **Harden OTA updates (`internal/updater/updater.go`):** Validate `https://` + GitHub hosts on download URLs, stream downloads to disk via `io.TeeReader` instead of 128 MB RAM buffering, and sign `checksums.txt`.
+- ✅ **Enforce `StreamLines` mutual exclusion & machine input validation:** Added `streamCancel != nil` guard in `internal/controller/controller.go`, `NaN`/`Inf` finite checks in `handleJog` and `handleRemoteAction`, and `\r`/`\n` rejection in `handleSDRun`. *(Remaining: pre-stream `CheckBounds`.)*
+- ✅ **Harden CGo boundary (`clipper2.go`, `shim.cpp`):** `malloc`/`calloc` nil checks, `try/catch` around `extern "C"` bodies, and `int64` coordinate scaling overflow guard (`maxScaledCoord`) in `validatePaths`.
+- ✅ **Harden OTA updates (`internal/updater/updater.go`):** Validated `https://` + GitHub hosts on download URLs, streamed downloads to disk via `io.TeeReader` instead of 128 MB RAM buffering, and enforced 64-hex format in `parseChecksum`. *(Remaining: signed `checksums.txt`.)*
 - **Restrict `/api/machine/test-connection`:** Require auth and validate `host:port` targets.
 
 ### Architecture & Code Quality

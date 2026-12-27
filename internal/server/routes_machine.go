@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"fmt"
+	"math"
 	"net"
 	"net/http"
 	"sort"
@@ -152,8 +153,21 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"connected": true, "state": ctrl.State()})
 }
 
-func (s *Server) handleDisconnect(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleDisconnect(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		SessionID string `json:"sessionId"`
+	}
+	if r != nil && r.Body != nil && r.ContentLength != 0 {
+		if !decodeJSON(w, r, &req) {
+			return
+		}
+	}
 	s.mu.Lock()
+	if s.activeSessionID != "" && req.SessionID != s.activeSessionID {
+		s.mu.Unlock()
+		writeErr(w, http.StatusForbidden, "session lock held by another client")
+		return
+	}
 	if s.cancel != nil {
 		s.cancel()
 	}
@@ -317,6 +331,10 @@ func (s *Server) handleJog(w http.ResponseWriter, r *http.Request) {
 		Feed      float64 `json:"feed"`
 	}
 	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if !allFinite(req.X, req.Y, req.Z, req.A, req.Feed) {
+		writeErr(w, http.StatusBadRequest, "jog coordinates and feed must be finite numbers")
 		return
 	}
 	if req.Feed <= 0 {
@@ -725,16 +743,15 @@ func (s *Server) handleRemoteAction(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if !allFinite(req.StepMM, req.Feed) {
+		writeErr(w, http.StatusBadRequest, "stepMm and feed must be finite numbers")
+		return
+	}
 	if req.StepMM <= 0 {
 		req.StepMM = 1.0
 	}
 	if req.Feed <= 0 {
 		req.Feed = 1000
-	}
-	if req.SessionID == "" {
-		s.mu.Lock()
-		req.SessionID = s.activeSessionID
-		s.mu.Unlock()
 	}
 
 	var err error
@@ -783,11 +800,13 @@ func (s *Server) handleSDList(w http.ResponseWriter, r *http.Request) {
 	if ctrl == nil {
 		return
 	}
-	s.mu.Lock()
-	sid := s.activeSessionID
-	s.mu.Unlock()
+	sid := r.URL.Query().Get("sessionId")
 	if err := ctrl.StreamLines(r.Context(), sid, []string{"$F"}); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		status := http.StatusBadRequest
+		if strings.Contains(err.Error(), "session") {
+			status = http.StatusForbidden
+		}
+		writeErr(w, status, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"queried": true, "note": "SD file list ($F) sent to controller console"})
@@ -805,6 +824,10 @@ func (s *Server) handleSDRun(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &req) {
 		return
 	}
+	if strings.ContainsAny(req.File, "\r\n") {
+		writeErr(w, http.StatusBadRequest, "invalid file name")
+		return
+	}
 	if strings.TrimSpace(req.File) == "" {
 		writeErr(w, http.StatusBadRequest, "file is required")
 		return
@@ -814,4 +837,13 @@ func (s *Server) handleSDRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": req.File})
+}
+
+func allFinite(vals ...float64) bool {
+	for _, v := range vals {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return true
 }

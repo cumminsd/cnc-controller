@@ -28,9 +28,12 @@ type fakeGrblTransport struct {
 	linePartial  bytes.Buffer
 	injectError  map[string]string
 	injectAlarm  map[string]int
-	probeReply   string
-	probeHandler func(cmd string) string
-	sentCommands []string
+	probeReply    string
+	probeHandler  func(cmd string) string
+	statusHandler func() string
+	commandHook   func(cmd string)
+	settingsReply string
+	sentCommands  []string
 	closed       bool
 }
 
@@ -59,7 +62,11 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 	for _, b := range p {
 		switch b {
 		case controller.CmdStatusReport:
-			_, _ = f.outPipeW.Write([]byte("<Idle|MPos:0.000,0.000,0.000|FS:0,0>\n"))
+			reply := "<Idle|MPos:0.000,0.000,0.000|FS:0,0>\n"
+			if f.statusHandler != nil {
+				reply = f.statusHandler()
+			}
+			_, _ = f.outPipeW.Write([]byte(reply))
 			continue
 		case controller.CmdSoftReset:
 			f.rxBufBytes = 0
@@ -106,6 +113,12 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 					_, _ = f.outPipeW.Write([]byte(fmt.Sprintf("ALARM:%d\n", alarmCode)))
 					f.mu.Unlock()
 					return
+				}
+				if cmd == "$$" && f.settingsReply != "" {
+					_, _ = f.outPipeW.Write([]byte(f.settingsReply))
+				}
+				if f.commandHook != nil {
+					f.commandHook(cmd)
 				}
 				if strings.HasPrefix(cmd, "G38.2") {
 					reply := f.probeReply

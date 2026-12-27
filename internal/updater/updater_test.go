@@ -63,8 +63,8 @@ func TestCheckAndApplyUpdateWithChecksumAndSafetyGuard(t *testing.T) {
 	relJSON, _ := json.Marshal(map[string]any{
 		"tag_name": "v0.2.0",
 		"assets": []map[string]string{
-			{"name": assetName, "browser_download_url": "https://example.invalid/" + assetName},
-			{"name": "checksums.txt", "browser_download_url": "https://example.invalid/checksums.txt"},
+			{"name": assetName, "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v0.2.0/" + assetName},
+			{"name": "checksums.txt", "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v0.2.0/checksums.txt"},
 		},
 	})
 
@@ -133,8 +133,8 @@ func TestApplyRejectsChecksumMismatch(t *testing.T) {
 	relJSON, _ := json.Marshal(map[string]any{
 		"tag_name": "v0.2.0",
 		"assets": []map[string]string{
-			{"name": assetName, "browser_download_url": "https://example.invalid/" + assetName},
-			{"name": "checksums.txt", "browser_download_url": "https://example.invalid/checksums.txt"},
+			{"name": assetName, "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v0.2.0/" + assetName},
+			{"name": "checksums.txt", "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v0.2.0/checksums.txt"},
 		},
 	})
 
@@ -174,5 +174,39 @@ func TestApplyRejectsChecksumMismatch(t *testing.T) {
 	got, _ := os.ReadFile(exePath)
 	if string(got) != "old-binary" {
 		t.Fatalf("original binary was modified on checksum failure: %q", string(got))
+	}
+}
+
+func TestApplyRejectsUntrustedDownloadURL(t *testing.T) {
+	assetName := updater.AssetName("linux", "amd64")
+	relJSON, _ := json.Marshal(map[string]any{
+		"tag_name": "v0.2.0",
+		"assets": []map[string]string{
+			{"name": assetName, "browser_download_url": "http://evil.example.com/" + assetName},
+			{"name": "checksums.txt", "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v0.2.0/checksums.txt"},
+		},
+	})
+	client := roundTripFunc(func(req *http.Request) (*http.Response, error) {
+		if strings.HasSuffix(req.URL.Path, "/releases/latest") {
+			return httpResp(http.StatusOK, relJSON), nil
+		}
+		return httpResp(http.StatusNotFound, nil), nil
+	})
+	exePath := filepath.Join(t.TempDir(), "cnc-controller")
+	_ = os.WriteFile(exePath, []byte("old-binary"), 0o755)
+	up, err := updater.New(updater.Config{
+		Repo:          "cumminsd/cnc-controller",
+		CurrentVer:    "0.1.0",
+		GOOS:          "linux",
+		GOARCH:        "amd64",
+		Executable:    exePath,
+		HTTP:          client,
+		MachineActive: func() bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := up.Apply(context.Background()); err == nil || !strings.Contains(err.Error(), "https") {
+		t.Fatalf("expected non-https download URL to be rejected, got: %v", err)
 	}
 }

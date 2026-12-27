@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -199,22 +200,20 @@ func (u *Updater) Apply(ctx context.Context) error {
 		return fmt.Errorf("release %s missing %s or checksums.txt", rel.TagName, targetAsset)
 	}
 
-	checksumBytes, err := u.downloadBytes(ctx, checksumURL)
+	if err := validateDownloadURL(checksumURL); err != nil {
+		return err
+	}
+	if err := validateDownloadURL(assetURL); err != nil {
+		return err
+	}
+
+	checksumBytes, err := u.downloadBytes(ctx, checksumURL, 1<<20)
 	if err != nil {
 		return err
 	}
 	wantSum, ok := parseChecksum(string(checksumBytes), targetAsset)
 	if !ok {
-		return fmt.Errorf("checksums.txt does not contain %s", targetAsset)
-	}
-
-	binBytes, err := u.downloadBytes(ctx, assetURL)
-	if err != nil {
-		return err
-	}
-	gotSum := sha256.Sum256(binBytes)
-	if !strings.EqualFold(hex.EncodeToString(gotSum[:]), wantSum) {
-		return fmt.Errorf("SHA-256 checksum mismatch for %s", targetAsset)
+		return fmt.Errorf("checksums.txt does not contain valid SHA-256 for %s", targetAsset)
 	}
 
 	dir := filepath.Dir(u.cfg.Executable)
@@ -230,9 +229,14 @@ func (u *Updater) Apply(ctx context.Context) error {
 		}
 	}()
 
-	if _, err := tmpFile.Write(binBytes); err != nil {
+	gotSumHex, err := u.downloadToFile(ctx, assetURL, tmpFile, 128<<20)
+	if err != nil {
 		_ = tmpFile.Close()
 		return err
+	}
+	if !strings.EqualFold(gotSumHex, wantSum) {
+		_ = tmpFile.Close()
+		return fmt.Errorf("SHA-256 checksum mismatch for %s", targetAsset)
 	}
 	if err := tmpFile.Chmod(0o755); err != nil {
 		_ = tmpFile.Close()
@@ -253,8 +257,25 @@ func (u *Updater) Apply(ctx context.Context) error {
 	return nil
 }
 
-func (u *Updater) downloadBytes(ctx context.Context, url string) ([]byte, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+func validateDownloadURL(rawURL string) error {
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return fmt.Errorf("invalid download URL: %w", err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "https") {
+		return fmt.Errorf("download URL must use https: %s", rawURL)
+	}
+	host := strings.ToLower(parsed.Hostname())
+	switch host {
+	case "github.com", "api.github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com":
+		return nil
+	default:
+		return fmt.Errorf("untrusted download host %q", host)
+	}
+}
+
+func (u *Updater) downloadBytes(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -264,16 +285,47 @@ func (u *Updater) downloadBytes(ctx context.Context, url string) ([]byte, error)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("download %s returned %d", url, resp.StatusCode)
+		return nil, fmt.Errorf("download %s returned %d", rawURL, resp.StatusCode)
 	}
-	return io.ReadAll(io.LimitReader(resp.Body, 128<<20))
+	return io.ReadAll(io.LimitReader(resp.Body, maxBytes))
+}
+
+func (u *Updater) downloadToFile(ctx context.Context, rawURL string, dst *os.File, maxBytes int64) (string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := u.cfg.HTTP.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("download %s returned %d", rawURL, resp.StatusCode)
+	}
+	hasher := sha256.New()
+	n, err := io.Copy(dst, io.TeeReader(io.LimitReader(resp.Body, maxBytes+1), hasher))
+	if err != nil {
+		return "", err
+	}
+	if n > maxBytes {
+		return "", fmt.Errorf("download %s exceeds maximum size (%d bytes)", rawURL, maxBytes)
+	}
+	return hex.EncodeToString(hasher.Sum(nil)), nil
 }
 
 func parseChecksum(content, filename string) (string, bool) {
 	for _, line := range strings.Split(content, "\n") {
 		fields := strings.Fields(line)
 		if len(fields) >= 2 && strings.TrimPrefix(fields[1], "*") == filename {
-			return fields[0], true
+			sum := fields[0]
+			if len(sum) != 64 {
+				return "", false
+			}
+			if _, err := hex.DecodeString(sum); err != nil {
+				return "", false
+			}
+			return sum, true
 		}
 	}
 	return "", false

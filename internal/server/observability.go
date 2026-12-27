@@ -102,6 +102,8 @@ var reqCounter atomic.Uint64
 
 func (s *Server) recoverMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.logger.Error("http handler panic",

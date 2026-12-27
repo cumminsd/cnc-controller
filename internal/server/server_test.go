@@ -2,11 +2,15 @@ package server_test
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -14,6 +18,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/server"
 	"github.com/cumminsd/cnc-controller/internal/tool"
+	"github.com/cumminsd/cnc-controller/internal/updater"
 )
 
 func newTestServer(t *testing.T) *server.Server {
@@ -307,5 +312,100 @@ func TestProjectsSaveAndOpenYAMLAndDiagnostics(t *testing.T) {
 	}
 	if !strings.Contains(recDiag.Body.String(), `"uptimeSec"`) || !strings.Contains(recDiag.Body.String(), `"goroutines"`) {
 		t.Fatalf("expected uptimeSec and goroutines in diagnostics: %s", recDiag.Body.String())
+	}
+	if recDiag.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options=nosniff, got %q", recDiag.Header().Get("X-Content-Type-Options"))
+	}
+}
+
+func TestWebSocketOriginCheck(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	// Cross-origin WebSocket upgrade must be rejected.
+	req, err := http.NewRequest(http.MethodGet, ts.URL+"/ws", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Connection", "Upgrade")
+	req.Header.Set("Upgrade", "websocket")
+	req.Header.Set("Sec-WebSocket-Version", "13")
+	req.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+	req.Header.Set("Origin", "https://evil.example.com")
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected cross-origin /ws to return 403, got %d", resp.StatusCode)
+	}
+}
+
+type mockUpdaterHTTP func(*http.Request) (*http.Response, error)
+
+func (f mockUpdaterHTTP) Do(req *http.Request) (*http.Response, error) { return f(req) }
+
+func TestUpdaterApplyHTTP(t *testing.T) {
+	// 1. Unconfigured updater returns 501.
+	srvNoUp := newTestServer(t)
+	rec := httptest.NewRecorder()
+	srvNoUp.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/updater/apply", nil))
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("expected 501 when updater nil, got %d", rec.Code)
+	}
+
+	// 2. Configured updater applies update cleanly.
+	newBin := []byte("updated-binary")
+	sum := sha256.Sum256(newBin)
+	assetName := updater.AssetName(runtime.GOOS, runtime.GOARCH)
+	relJSON, _ := json.Marshal(map[string]any{
+		"tag_name": "v9.9.9",
+		"assets": []map[string]string{
+			{"name": assetName, "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v9.9.9/" + assetName},
+			{"name": "checksums.txt", "browser_download_url": "https://github.com/cumminsd/cnc-controller/releases/download/v9.9.9/checksums.txt"},
+		},
+	})
+	client := mockUpdaterHTTP(func(req *http.Request) (*http.Response, error) {
+		var body []byte
+		switch {
+		case strings.HasSuffix(req.URL.Path, "/releases/latest"):
+			body = relJSON
+		case strings.HasSuffix(req.URL.Path, "/checksums.txt"):
+			body = []byte(hex.EncodeToString(sum[:]) + "  " + assetName + "\n")
+		case strings.HasSuffix(req.URL.Path, "/"+assetName):
+			body = newBin
+		default:
+			return &http.Response{StatusCode: http.StatusNotFound, Body: io.NopCloser(bytes.NewReader(nil)), Header: make(http.Header)}, nil
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: make(http.Header)}, nil
+	})
+
+	exePath := filepath.Join(t.TempDir(), "cnc-controller")
+	_ = os.WriteFile(exePath, []byte("old"), 0o755)
+	up, err := updater.New(updater.Config{
+		Repo:          "cumminsd/cnc-controller",
+		CurrentVer:    "0.1.0",
+		GOOS:          runtime.GOOS,
+		GOARCH:        runtime.GOARCH,
+		Executable:    exePath,
+		HTTP:          client,
+		MachineActive: func() bool { return false },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	assets := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<h1>ok</h1>")}}
+	srv, err := server.New(server.Config{Addr: "127.0.0.1:0", Version: "0.1.0", Assets: assets, Updater: up})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec2 := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/updater/apply", nil))
+	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"updated":true`) {
+		t.Fatalf("expected 200 updated=true, got %d: %s", rec2.Code, rec2.Body.String())
 	}
 }

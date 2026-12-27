@@ -69,10 +69,10 @@ func BooleanOp(op ClipType, fill FillRule, subjects, clips []Path, scale float64
 	if err := validateScale(scale); err != nil {
 		return nil, err
 	}
-	if err := validatePaths(subjects); err != nil {
+	if err := validatePaths(subjects, scale); err != nil {
 		return nil, err
 	}
-	if err := validatePaths(clips); err != nil {
+	if err := validatePaths(clips, scale); err != nil {
 		return nil, err
 	}
 
@@ -98,7 +98,7 @@ func OffsetPaths(paths []Path, delta float64, join JoinType, end EndType, miterL
 	if math.IsNaN(miterLimit) || math.IsInf(miterLimit, 0) || miterLimit < 0 {
 		return nil, fmt.Errorf("miterLimit must be finite and non-negative, got %v", miterLimit)
 	}
-	if err := validatePaths(paths); err != nil {
+	if err := validatePaths(paths, scale); err != nil {
 		return nil, err
 	}
 
@@ -118,11 +118,16 @@ func validateScale(scale float64) error {
 	return nil
 }
 
-func validatePaths(paths []Path) error {
+const maxScaledCoord = float64(int64(1) << 60)
+
+func validatePaths(paths []Path, scale float64) error {
 	for i, p := range paths {
 		for j, pt := range p {
 			if math.IsNaN(pt.X) || math.IsInf(pt.X, 0) || math.IsNaN(pt.Y) || math.IsInf(pt.Y, 0) {
 				return fmt.Errorf("invalid coordinate at path[%d][%d]: (%v, %v)", i, j, pt.X, pt.Y)
+			}
+			if math.Abs(pt.X*scale) > maxScaledCoord || math.Abs(pt.Y*scale) > maxScaledCoord {
+				return fmt.Errorf("scaled coordinate overflow at path[%d][%d]: (%v, %v)", i, j, pt.X, pt.Y)
 			}
 		}
 	}
