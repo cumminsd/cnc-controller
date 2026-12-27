@@ -278,11 +278,12 @@ func (s *Server) handlePorts(w http.ResponseWriter, _ *http.Request) {
 }
 
 type parseRequest struct {
-	GCode        string         `json:"gcode"`
-	Stock        sim.Stock      `json:"stock"`
-	ToolRadiusMM float64        `json:"toolRadiusMm"`
-	Limits       machine.Limits `json:"limits"`
-	WCO          machine.Axes   `json:"wco"`
+	GCode        string          `json:"gcode"`
+	Stock        sim.Stock       `json:"stock"`
+	ToolRadiusMM float64         `json:"toolRadiusMm"`
+	Tool         sim.ToolProfile `json:"tool"`
+	Limits       machine.Limits  `json:"limits"`
+	WCO          machine.Axes    `json:"wco"`
 }
 
 func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
@@ -299,10 +300,17 @@ func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
 	if req.Stock.WidthX <= 0 {
 		req.Stock = sim.Stock{WidthX: 200, DepthY: 200, HeightZ: 15, ResolutionMM: 1.0}
 	}
-	if req.ToolRadiusMM <= 0 {
-		req.ToolRadiusMM = 3.175
+	tool := req.Tool
+	if tool.DiameterMM <= 0 {
+		if req.ToolRadiusMM <= 0 {
+			req.ToolRadiusMM = 3.175
+		}
+		tool.DiameterMM = req.ToolRadiusMM * 2.0
+		if tool.Type == "" {
+			tool.Type = "flat"
+		}
 	}
-	simRes, err := sim.Simulate(prog, req.Stock, req.ToolRadiusMM)
+	simRes, err := sim.SimulateWithTool(prog, req.Stock, tool)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1091,7 +1099,14 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 		HeightZ:      stockH,
 		ResolutionMM: mathMax(0.5, mathMax(stockW, stockD)/180),
 	}
-	simRes, err := sim.Simulate(prog, stock, mathMax(0.25, req.Cutter.RadiusMM))
+	meshToolType := "flat"
+	if req.Cutter.Type == cam3d.CutterSpherical {
+		meshToolType = "ball"
+	}
+	simRes, err := sim.SimulateWithTool(prog, stock, sim.ToolProfile{
+		Type:       meshToolType,
+		DiameterMM: mathMax(0.5, req.Cutter.RadiusMM*2.0),
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1459,8 +1474,13 @@ func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 	if req.Stock.WidthX <= 0 {
 		req.Stock = sim.Stock{WidthX: 200, DepthY: 200, HeightZ: 15, ResolutionMM: 1.0}
 	}
-	toolR := req.Job.Operations[0].Tool.DiameterMM * 0.5
-	simRes, err := sim.Simulate(prog, req.Stock, toolR)
+	opTool := req.Job.Operations[0].Tool
+	simRes, err := sim.SimulateWithTool(prog, req.Stock, sim.ToolProfile{
+		Type:          string(opTool.Type),
+		DiameterMM:    opTool.DiameterMM,
+		AngleDeg:      opTool.AngleDeg,
+		FluteLengthMM: opTool.FluteLengthMM,
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1510,7 +1530,10 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		HeightZ:      mathMax(req.Job.MaxDepthMM+2, 12),
 		ResolutionMM: mathMax(0.5, mathMax(hm.WidthMM, hm.HeightMM)/200),
 	}
-	simRes, err := sim.Simulate(prog, stock, req.Job.FinishTool.DiameterMM*0.5)
+	simRes, err := sim.SimulateWithTool(prog, stock, sim.ToolProfile{
+		Type:       "ball",
+		DiameterMM: req.Job.FinishTool.DiameterMM,
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return

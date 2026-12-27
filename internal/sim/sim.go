@@ -47,6 +47,14 @@ type GougeWarning struct {
 	Message    string  `json:"message"`
 }
 
+// ToolProfile describes the cutting tool geometry for accurate material removal & breakage checks.
+type ToolProfile struct {
+	Type          string  `json:"type"` // "flat" | "ball" | "vbit" | "surfacing" | "drill"
+	DiameterMM    float64 `json:"diameterMm"`
+	AngleDeg      float64 `json:"angleDeg,omitempty"`
+	FluteLengthMM float64 `json:"fluteLengthMm,omitempty"`
+}
+
 // Result contains the simulated height-field stock and pre-classified toolpaths.
 type Result struct {
 	Stock            Stock          `json:"stock"`
@@ -55,6 +63,7 @@ type Result struct {
 	Heights          []float32      `json:"heights"`
 	Toolpaths        []Polyline     `json:"toolpaths"`
 	GougeWarnings    []GougeWarning `json:"gougeWarnings,omitempty"`
+	BreakageWarnings []GougeWarning `json:"breakageWarnings,omitempty"`
 	TotalDurationSec float64        `json:"totalDurationSec"`
 }
 
@@ -73,14 +82,23 @@ func (r *Result) HeightAt(x, y float64) float64 {
 
 // Simulate executes prog against stock using a cylindrical flat-endmill footprint of toolRadiusMM.
 func Simulate(prog gcode.Program, stock Stock, toolRadiusMM float64) (*Result, error) {
+	return SimulateWithTool(prog, stock, ToolProfile{
+		Type:       "flat",
+		DiameterMM: toolRadiusMM * 2.0,
+	})
+}
+
+// SimulateWithTool executes prog against stock using the specified tool geometry and checks for gouge & breakage risks.
+func SimulateWithTool(prog gcode.Program, stock Stock, tool ToolProfile) (*Result, error) {
 	if stock.WidthX <= 0 || stock.DepthY <= 0 || stock.HeightZ <= 0 {
 		return nil, fmt.Errorf("stock dimensions must be positive, got %+v", stock)
 	}
 	if stock.ResolutionMM <= 0 {
 		stock.ResolutionMM = 1.0
 	}
+	toolRadiusMM := tool.DiameterMM * 0.5
 	if toolRadiusMM <= 0 {
-		return nil, fmt.Errorf("toolRadiusMM must be positive, got %v", toolRadiusMM)
+		return nil, fmt.Errorf("tool diameter must be positive, got %v", tool.DiameterMM)
 	}
 
 	cols := int(math.Ceil(stock.WidthX/stock.ResolutionMM)) + 1
@@ -106,6 +124,7 @@ func Simulate(prog gcode.Program, stock Stock, toolRadiusMM float64) (*Result, e
 	}
 
 	gougedLines := make(map[int]bool)
+	breakageLines := make(map[int]bool)
 
 	for _, seg := range prog.Segments {
 		if seg.Type == gcode.SegToolChange || seg.Type == gcode.SegDwell {
@@ -132,11 +151,21 @@ func Simulate(prog gcode.Program, stock Stock, toolRadiusMM float64) (*Result, e
 		res.Toolpaths = append(res.Toolpaths, poly)
 
 		if seg.Type == gcode.SegRapid {
+			if seg.End.Z < -0.05 && seg.End.Z < seg.Start.Z-0.05 && !breakageLines[seg.LineNumber] {
+				if h := res.HeightAt(seg.End.X, seg.End.Y); h > stock.HeightZ+seg.End.Z+0.05 {
+					breakageLines[seg.LineNumber] = true
+					res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
+						LineNumber: seg.LineNumber,
+						DepthZ:     seg.End.Z,
+						Message:    fmt.Sprintf("line %d: rapid (G0) plunge into stock at Z=%.2fmm — tool breakage risk", seg.LineNumber, seg.End.Z),
+					})
+				}
+			}
 			continue
 		}
 
 		for i := 0; i+1 < len(pts); i++ {
-			carveSegment(res, pts[i], pts[i+1], toolRadiusMM, &gougedLines, seg.LineNumber)
+			carveSegment(res, pts[i], pts[i+1], tool, &gougedLines, &breakageLines, seg.LineNumber)
 		}
 	}
 
@@ -155,16 +184,37 @@ func classifyMove(seg gcode.Segment) MoveKind {
 	return MoveCut
 }
 
-func carveSegment(res *Result, a, b machine.Axes, toolR float64, gouged *map[int]bool, lineNum int) {
+func cutterOffsetAtRadius(d, toolR float64, tool ToolProfile) (float64, bool) {
+	if d > toolR+1e-9 {
+		return 0, false
+	}
+	switch tool.Type {
+	case "ball":
+		dz := toolR - math.Sqrt(math.Max(0, toolR*toolR-d*d))
+		return dz, true
+	case "vbit":
+		angle := tool.AngleDeg
+		if angle <= 0 || angle >= 179 {
+			angle = 60
+		}
+		halfRad := (angle * 0.5) * math.Pi / 180.0
+		return d / math.Tan(halfRad), true
+	default:
+		return 0, true
+	}
+}
+
+func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, breakage *map[int]bool, lineNum int) {
+	toolR := tool.DiameterMM * 0.5
 	stepLen := math.Max(0.25, res.Stock.ResolutionMM*0.5)
 	dist := a.Distance3D(b)
+	dxy := math.Hypot(b.X-a.X, b.Y-a.Y)
 	steps := int(math.Ceil(dist / stepLen))
 	if steps < 1 {
 		steps = 1
 	}
 
 	rCells := int(math.Ceil(toolR / res.Stock.ResolutionMM))
-	rSq := toolR * toolR
 
 	for s := 0; s <= steps; s++ {
 		t := float64(s) / float64(steps)
@@ -184,7 +234,34 @@ func carveSegment(res *Result, a, b machine.Axes, toolR float64, gouged *map[int
 			})
 		}
 
-		remaining := float32(math.Max(0, res.Stock.HeightZ+z))
+		// Tool breakage checks against actual remaining material at tool center (plunge) or leading edge (lateral)
+		checkX, checkY := x, y
+		if dxy > 0.05 {
+			ux, uy := (b.X-a.X)/dxy, (b.Y-a.Y)/dxy
+			checkX = x + ux*toolR*0.85
+			checkY = y + uy*toolR*0.85
+		}
+		curH := res.HeightAt(checkX, checkY)
+		targetRem := math.Max(0, res.Stock.HeightZ+z)
+		engagedDepth := curH - targetRem
+		if !(*breakage)[lineNum] {
+			if tool.FluteLengthMM > 0 && engagedDepth > tool.FluteLengthMM+0.05 {
+				(*breakage)[lineNum] = true
+				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
+					LineNumber: lineNum,
+					DepthZ:     z,
+					Message:    fmt.Sprintf("line %d: cut depth %.2fmm exceeds flute length %.2fmm (shank collision/breakage risk)", lineNum, engagedDepth, tool.FluteLengthMM),
+				})
+			} else if dxy > 0.05 && tool.DiameterMM > 0 && engagedDepth > tool.DiameterMM+0.05 {
+				(*breakage)[lineNum] = true
+				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
+					LineNumber: lineNum,
+					DepthZ:     z,
+					Message:    fmt.Sprintf("line %d: lateral cut depth %.2fmm exceeds %.2fmm tool diameter (high breakage risk)", lineNum, engagedDepth, tool.DiameterMM),
+				})
+			}
+		}
+
 		cx := int(math.Round(x / res.Stock.ResolutionMM))
 		cy := int(math.Round(y / res.Stock.ResolutionMM))
 
@@ -200,11 +277,15 @@ func carveSegment(res *Result, a, b machine.Axes, toolR float64, gouged *map[int
 					continue
 				}
 				wx := float64(col) * res.Stock.ResolutionMM
-				if (wx-x)*(wx-x)+(wy-y)*(wy-y) <= rSq+1e-9 {
-					idx := row*res.Cols + col
-					if remaining < res.Heights[idx] {
-						res.Heights[idx] = remaining
-					}
+				d := math.Hypot(wx-x, wy-y)
+				dzOff, inside := cutterOffsetAtRadius(d, toolR, tool)
+				if !inside {
+					continue
+				}
+				remaining := float32(math.Max(0, res.Stock.HeightZ+z+dzOff))
+				idx := row*res.Cols + col
+				if remaining < res.Heights[idx] {
+					res.Heights[idx] = remaining
 				}
 			}
 		}

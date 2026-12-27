@@ -83,6 +83,50 @@ func TestSimulateDetectsSpoilboardGougeAndInvalidConfig(t *testing.T) {
 	}
 }
 
+func TestSimulateBallAndVBitProfilesAndBreakageDetection(t *testing.T) {
+	// Plunge 5mm deep with a 3.175mm ball bit (> 1x diameter) and move laterally -> breakage risk!
+	nc := "G21 G90\nG0 X10 Y10 Z5\nG1 Z-5.0 F200\nG1 X30 Y10 F800\n"
+	prog, err := gcode.Parse(strings.NewReader(nc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	stock := sim.Stock{WidthX: 40, DepthY: 20, HeightZ: 10, ResolutionMM: 0.5}
+	res, err := sim.SimulateWithTool(prog, stock, sim.ToolProfile{
+		Type:          "ball",
+		DiameterMM:    3.175,
+		FluteLengthMM: 12,
+	})
+	if err != nil {
+		t.Fatalf("SimulateWithTool(ball) error: %v", err)
+	}
+	if len(res.BreakageWarnings) == 0 {
+		t.Fatal("expected breakage warning when moving laterally at 5.0mm depth with 3.175mm bit")
+	}
+	// At centerline (20,10), height should be 10 - 5 = 5.0
+	if h := res.HeightAt(20, 10); h < 4.9 || h > 5.1 {
+		t.Fatalf("ball centerline height = %.3f, want ~5.0", h)
+	}
+	// 1mm off-center on a 1.5875mm radius ball bit should be higher than centerline (curved wall)
+	if hOff := res.HeightAt(20, 11); hOff <= res.HeightAt(20, 10) {
+		t.Fatalf("expected ball wall height (%.3f) > centerline (%.3f)", hOff, res.HeightAt(20, 10))
+	}
+
+	// V-bit 60 deg at 3mm depth: top width = 2 * 3 * tan(30) ~= 3.46mm
+	ncV := "G21 G90\nG0 X10 Y10 Z5\nG1 Z-3.0 F200\nG1 X30 Y10 F800\n"
+	progV, _ := gcode.Parse(strings.NewReader(ncV))
+	resV, err := sim.SimulateWithTool(progV, stock, sim.ToolProfile{
+		Type:       "vbit",
+		DiameterMM: 6.35,
+		AngleDeg:   60,
+	})
+	if err != nil {
+		t.Fatalf("SimulateWithTool(vbit) error: %v", err)
+	}
+	if hCenter, hEdge := resV.HeightAt(20, 10), resV.HeightAt(20, 11); hEdge <= hCenter {
+		t.Fatalf("expected V-bit wall (%.3f) > center (%.3f)", hEdge, hCenter)
+	}
+}
+
 func BenchmarkSimulateLargeGrid(b *testing.B) {
 	stock := sim.Stock{WidthX: 200, DepthY: 200, HeightZ: 15, ResolutionMM: 1.0}
 	prog, _ := gcode.Parse(strings.NewReader("G21 G90\nG0 X10 Y10 Z5\nG1 Z-3 F300\nG2 X190 Y10 I90 J0 F1000\n"))

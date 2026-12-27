@@ -397,9 +397,6 @@ app.innerHTML = `
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <strong>Toolpath Preview</strong>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
-          <input id="design-chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
-        </label>
-        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
           <input id="design-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
         </label>
         <span id="design-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
@@ -485,9 +482,6 @@ app.innerHTML = `
     <div class="panel" data-modes="run">
       <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
         <strong>Live Machine Toolpath</strong>
-        <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
-          <input id="run-chk-stock" type="checkbox" checked style="width:auto;" /> Show Stock
-        </label>
         <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
           <input id="run-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
         </label>
@@ -1448,8 +1442,23 @@ function getActiveStock(): { widthX: number; depthY: number; heightZ: number; re
     widthX,
     depthY,
     heightZ,
-    resolutionMm: Math.max(1.0, Math.max(widthX, depthY) / 250),
+    resolutionMm: Math.max(0.15, Math.max(widthX, depthY) / 900),
   };
+}
+
+function getActiveSimTool(): { type: string; diameterMm: number; angleDeg?: number; fluteLengthMm?: number } {
+  const kind = typeof activeProject === 'function' ? activeProject()?.sourceKind : 'vector';
+  if (kind === 'mesh') {
+    const cType = (document.getElementById('mesh-cutter-type') as HTMLSelectElement | null)?.value || 'spherical';
+    const r = valNum('mesh-radius', 3);
+    return { type: cType === 'spherical' ? 'ball' : 'flat', diameterMm: r * 2 };
+  }
+  const selId = kind === 'raster' ? rasterToolSelect?.value : camToolSelect?.value;
+  const t = loadedTools.find((x) => x.id === selId);
+  if (t) {
+    return { type: t.type, diameterMm: t.diameterMm, angleDeg: t.angleDeg, fluteLengthMm: t.fluteLengthMm };
+  }
+  return { type: 'flat', diameterMm: 6.35 };
 }
 
 async function parseAndSimulate(play = false): Promise<void> {
@@ -1461,23 +1470,32 @@ async function parseAndSimulate(play = false): Promise<void> {
     return;
   }
   try {
+    const tool = getActiveSimTool();
     const data = await postJSON('/api/gcode/parse', {
       gcode,
       stock: getActiveStock(),
-      toolRadiusMm: 3.0,
+      toolRadiusMm: tool.diameterMm * 0.5,
+      tool,
       limits: activeProfile?.limits,
     });
     const sim: SimResult = data.simulation;
-    simViewport.renderSimulation(sim);
+    simViewport.renderSimulation(sim, tool);
     simDirty = false;
     lastGouges = sim.gougeWarnings?.length ?? 0;
-    const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${lastGouges}`;
+    const breakage = sim.breakageWarnings?.length ?? 0;
+    const summary = `Est: ${sim.totalDurationSec.toFixed(1)}s | Gouges: ${lastGouges} | Breakage Risks: ${breakage}`;
     document.getElementById('sim-summary')!.textContent = summary;
     document.getElementById('sim-bounds-badge')!.textContent = data.boundsOk
-      ? 'Bounds OK'
+      ? breakage > 0
+        ? `⚠ ${breakage} Breakage Risk(s)`
+        : 'Bounds OK'
       : `Bounds Warning: ${data.boundsError}`;
-    document.getElementById('sim-preflight')!.textContent =
-      `${summary} | ${data.boundsOk ? 'Soft-limit bounds OK' : data.boundsError}`;
+    let preflight = `${summary} | ${data.boundsOk ? 'Soft-limit bounds OK' : data.boundsError}`;
+    if (breakage > 0 && sim.breakageWarnings) {
+      preflight += `\n⚠ ${sim.breakageWarnings[0].message}`;
+      notify(sim.breakageWarnings[0].message, 'warn');
+    }
+    document.getElementById('sim-preflight')!.textContent = preflight;
     if (play) {
       simViewport.startPlayback(getSimSpeedPct());
     }
@@ -1730,15 +1748,15 @@ async function loadRunGCode(gcode: string): Promise<void> {
 
 async function pushToSimulate(gcode: string): Promise<void> {
   if (!gcode.trim()) {
-    log('No G-code to send to Simulate');
-    return;
-  }
-  const simBusy = simViewport.isPlaybackActive() || simViewport.getElapsedSec() > 0 || simInUse;
-  if (simBusy && !window.confirm('Simulate already has a job loaded or active. Replace it?')) {
+    log('No G-code to simulate');
     return;
   }
   simViewport.stopPlayback();
   (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = gcode;
+  const ap = activeProject();
+  if (ap) {
+    ap.simGCode = gcode;
+  }
   simInUse = true;
   simDirty = true;
   await inspectGCodeMetadata(gcode);
@@ -3400,9 +3418,8 @@ function renderLayerCheckboxes(shapes: ImportedShape[]): void {
     .join('');
 }
 
-document.getElementById('design-chk-stock')!.addEventListener('change', (ev) => {
-  designViewport.setStockVisible((ev.target as HTMLInputElement).checked);
-});
+designViewport.setStockVisible(false);
+runViewport.setStockVisible(false);
 document.getElementById('design-chk-rapids')!.addEventListener('change', (ev) => {
   designViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
 });
@@ -3411,9 +3428,6 @@ document.getElementById('sim-chk-stock')!.addEventListener('change', (ev) => {
 });
 document.getElementById('sim-chk-rapids')!.addEventListener('change', (ev) => {
   simViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);
-});
-document.getElementById('run-chk-stock')!.addEventListener('change', (ev) => {
-  runViewport.setStockVisible((ev.target as HTMLInputElement).checked);
 });
 document.getElementById('run-chk-rapids')!.addEventListener('change', (ev) => {
   runViewport.setRapidsVisible((ev.target as HTMLInputElement).checked);

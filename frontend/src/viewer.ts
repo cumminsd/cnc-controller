@@ -21,6 +21,7 @@ interface TimelineSeg {
   bx: number;
   by: number;
   bz: number;
+  rapid: boolean;
   startSec: number;
   endSec: number;
 }
@@ -37,6 +38,7 @@ export interface SimResult {
   heights: number[];
   toolpaths: SimPolyline[];
   gougeWarnings?: { lineNumber: number; depthZ: number; message: string }[];
+  breakageWarnings?: { lineNumber: number; depthZ: number; message: string }[];
   totalDurationSec: number;
 }
 
@@ -86,6 +88,11 @@ export class Viewport3D {
   private fastForwardActive = false;
   private lastFrameMs = 0;
   private segCursor = 0;
+  private simStockMesh: THREE.Mesh | null = null;
+  private simCurrentHeights: Float32Array | null = null;
+  private simTool: { type: string; diameterMm: number; angleDeg?: number } = { type: 'flat', diameterMm: 6.35 };
+  private liveCarveSegIdx = 0;
+  private liveCarveT = 0;
   public onPlaybackProgress?: (
     elapsedSec: number,
     totalSec: number,
@@ -193,23 +200,31 @@ export class Viewport3D {
       const dtSec = this.lastFrameMs > 0 ? Math.min(0.1, (now - this.lastFrameMs) / 1000) : 0;
       this.lastFrameMs = now;
       const effSpeed = this.speedMultiplier * (this.fastForwardActive ? 2.0 : 1.0);
+      const prevElapsed = this.simElapsedSec;
       this.simElapsedSec += dtSec * effSpeed * this.direction;
 
       if (this.direction > 0 && this.simElapsedSec >= this.timelineTotalSec) {
         this.simElapsedSec = this.timelineTotalSec;
         const last = this.timeline[this.timeline.length - 1];
         this.spindleMesh.position.set(last.bx, last.by, last.bz);
+        this.advanceLiveCarveForward(this.timelineTotalSec);
         this.isPlaying = false;
         this.emitProgress();
       } else if (this.direction < 0 && this.simElapsedSec <= 0) {
         this.simElapsedSec = 0;
         const first = this.timeline[0];
         this.spindleMesh.position.set(first.ax, first.ay, first.az);
+        this.resetLiveStockToUncut();
         this.isPlaying = false;
         this.direction = 1;
         this.emitProgress();
       } else {
         this.updateSpindleAtElapsed();
+        if (this.simElapsedSec >= prevElapsed) {
+          this.advanceLiveCarveForward(this.simElapsedSec);
+        } else {
+          this.rebuildLiveCarveTo(this.simElapsedSec);
+        }
         this.emitProgress();
       }
     }
@@ -232,9 +247,202 @@ export class Viewport3D {
     this.segCursor = 0;
     this.lastFrameMs = performance.now();
     this.isPlaying = true;
+    this.resetLiveStockToUncut();
     const first = this.timeline[0];
     this.spindleMesh.position.set(first.ax, first.ay, first.az);
     this.emitProgress();
+  }
+
+  private resetLiveStockToUncut(): void {
+    this.liveCarveSegIdx = 0;
+    this.liveCarveT = 0;
+    if (!this.lastSim || !this.simStockMesh || !this.simCurrentHeights) return;
+    const hZ = this.lastSim.stock.heightZ;
+    this.simCurrentHeights.fill(hZ);
+    this.syncLiveStockGeometry(0, this.lastSim.cols - 1, 0, this.lastSim.rows - 1, true);
+  }
+
+  private restoreFinalStockHeights(): void {
+    if (!this.lastSim || !this.simStockMesh || !this.simCurrentHeights) return;
+    const finalH = this.lastSim.heights;
+    for (let i = 0; i < finalH.length; i++) {
+      this.simCurrentHeights[i] = finalH[i];
+    }
+    this.syncLiveStockGeometry(0, this.lastSim.cols - 1, 0, this.lastSim.rows - 1);
+    this.simStockMesh.geometry.computeVertexNormals();
+  }
+
+  private syncLiveStockGeometry(minCol: number, maxCol: number, minRow: number, maxRow: number, flatUp = false): void {
+    if (!this.lastSim || !this.simStockMesh || !this.simCurrentHeights) return;
+    const { cols, rows, stock } = this.lastSim;
+    const geo = this.simStockMesh.geometry;
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const colAttr = geo.attributes.color as THREE.BufferAttribute;
+    const normAttr = geo.attributes.normal as THREE.BufferAttribute;
+    const hZ = stock.heightZ;
+    const res = stock.resolutionMm;
+    const denom = Math.max(1, hZ * 0.6);
+
+    const r0 = Math.max(0, minRow);
+    const r1 = Math.min(rows - 1, maxRow);
+    const c0 = Math.max(0, minCol);
+    const c1 = Math.min(cols - 1, maxCol);
+
+    for (let r = r0; r <= r1; r++) {
+      for (let c = c0; c <= c1; c++) {
+        const idx = r * cols + c;
+        const h = this.simCurrentHeights[idx];
+        const vIdx = (rows - 1 - r) * cols + c;
+        pos.setZ(vIdx, h - hZ);
+        const cutDepth = Math.max(0, hZ - h);
+        if (cutDepth < 0.02) {
+          colAttr.setXYZ(vIdx, 0.68, 0.53, 0.35);
+        } else {
+          const t = Math.min(1, cutDepth / denom);
+          colAttr.setXYZ(vIdx, 0.42 - t * 0.2, 0.28 - t * 0.14, 0.17 - t * 0.08);
+        }
+        if (flatUp) {
+          normAttr.setXYZ(vIdx, 0, 0, 1);
+        } else {
+          const hL = this.simCurrentHeights[r * cols + Math.max(0, c - 1)];
+          const hR = this.simCurrentHeights[r * cols + Math.min(cols - 1, c + 1)];
+          const hD = this.simCurrentHeights[Math.max(0, r - 1) * cols + c];
+          const hU = this.simCurrentHeights[Math.min(rows - 1, r + 1) * cols + c];
+          const nx = hL - hR;
+          const ny = hD - hU;
+          const nz = 2 * res;
+          const len = Math.hypot(nx, ny, nz) || 1;
+          normAttr.setXYZ(vIdx, nx / len, ny / len, nz / len);
+        }
+      }
+    }
+    pos.needsUpdate = true;
+    colAttr.needsUpdate = true;
+    normAttr.needsUpdate = true;
+  }
+
+  private carveLiveInterval(
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    bounds: { minC: number; maxC: number; minR: number; maxR: number }
+  ): void {
+    if (!this.lastSim || !this.simCurrentHeights) return;
+    const { cols, rows, stock } = this.lastSim;
+    const res = stock.resolutionMm;
+    const hZ = stock.heightZ;
+    const toolR = Math.max(0.25, this.simTool.diameterMm * 0.5);
+    const rCells = Math.ceil(toolR / res);
+    const stepLen = Math.max(0.25, res * 0.5);
+    const dist = Math.hypot(bx - ax, by - ay, bz - az);
+    const steps = Math.max(1, Math.ceil(dist / stepLen));
+
+    let halfTan = 0;
+    if (this.simTool.type === 'vbit') {
+      const ang = this.simTool.angleDeg && this.simTool.angleDeg > 0 && this.simTool.angleDeg < 179 ? this.simTool.angleDeg : 60;
+      halfTan = Math.tan(((ang * 0.5) * Math.PI) / 180);
+    }
+
+    for (let s = 0; s <= steps; s++) {
+      const u = s / steps;
+      const x = ax + (bx - ax) * u;
+      const y = ay + (by - ay) * u;
+      const z = az + (bz - az) * u;
+      if (z >= 0) continue;
+
+      const cx = Math.round(x / res);
+      const cy = Math.round(y / res);
+      if (cx - rCells < bounds.minC) bounds.minC = cx - rCells;
+      if (cx + rCells > bounds.maxC) bounds.maxC = cx + rCells;
+      if (cy - rCells < bounds.minR) bounds.minR = cy - rCells;
+      if (cy + rCells > bounds.maxR) bounds.maxR = cy + rCells;
+
+      for (let dy = -rCells; dy <= rCells; dy++) {
+        const row = cy + dy;
+        if (row < 0 || row >= rows) continue;
+        const wy = row * res;
+        for (let dx = -rCells; dx <= rCells; dx++) {
+          const col = cx + dx;
+          if (col < 0 || col >= cols) continue;
+          const wx = col * res;
+          const d = Math.hypot(wx - x, wy - y);
+          if (d > toolR + 1e-6) continue;
+
+          let dzOff = 0;
+          if (this.simTool.type === 'ball') {
+            dzOff = toolR - Math.sqrt(Math.max(0, toolR * toolR - d * d));
+          } else if (this.simTool.type === 'vbit' && halfTan > 1e-6) {
+            dzOff = d / halfTan;
+          }
+          const rem = Math.max(0, hZ + z + dzOff);
+          const idx = row * cols + col;
+          if (rem < this.simCurrentHeights[idx]) {
+            this.simCurrentHeights[idx] = rem;
+          }
+        }
+      }
+    }
+  }
+
+  private advanceLiveCarveForward(targetSec: number): void {
+    if (!this.lastSim || !this.simCurrentHeights || this.timeline.length === 0) return;
+    const bounds = { minC: this.lastSim.cols, maxC: -1, minR: this.lastSim.rows, maxR: -1 };
+    while (this.liveCarveSegIdx < this.timeline.length) {
+      const seg = this.timeline[this.liveCarveSegIdx];
+      if (seg.startSec >= targetSec) break;
+      const span = seg.endSec - seg.startSec;
+      const endT = span > 1e-9 ? Math.min(1, Math.max(0, (targetSec - seg.startSec) / span)) : 1;
+      if (!seg.rapid && endT > this.liveCarveT) {
+        const ax = seg.ax + (seg.bx - seg.ax) * this.liveCarveT;
+        const ay = seg.ay + (seg.by - seg.ay) * this.liveCarveT;
+        const az = seg.az + (seg.bz - seg.az) * this.liveCarveT;
+        const bx = seg.ax + (seg.bx - seg.ax) * endT;
+        const by = seg.ay + (seg.by - seg.ay) * endT;
+        const bz = seg.az + (seg.bz - seg.az) * endT;
+        this.carveLiveInterval(ax, ay, az, bx, by, bz, bounds);
+      }
+      if (endT >= 1 - 1e-9) {
+        this.liveCarveSegIdx++;
+        this.liveCarveT = 0;
+      } else {
+        this.liveCarveT = endT;
+        break;
+      }
+    }
+    if (bounds.maxC >= bounds.minC && bounds.maxR >= bounds.minR) {
+      this.syncLiveStockGeometry(bounds.minC, bounds.maxC, bounds.minR, bounds.maxR);
+    }
+  }
+
+  private rebuildLiveCarveTo(targetSec: number): void {
+    if (!this.lastSim || !this.simCurrentHeights) return;
+    if (this.timeline.length > 15000) return;
+    this.simCurrentHeights.fill(this.lastSim.stock.heightZ);
+    this.liveCarveSegIdx = 0;
+    this.liveCarveT = 0;
+    const bounds = { minC: this.lastSim.cols, maxC: -1, minR: this.lastSim.rows, maxR: -1 };
+    while (this.liveCarveSegIdx < this.timeline.length) {
+      const seg = this.timeline[this.liveCarveSegIdx];
+      if (seg.startSec >= targetSec) break;
+      const span = seg.endSec - seg.startSec;
+      const endT = span > 1e-9 ? Math.min(1, Math.max(0, (targetSec - seg.startSec) / span)) : 1;
+      if (!seg.rapid && endT > 0) {
+        this.carveLiveInterval(
+          seg.ax, seg.ay, seg.az,
+          seg.ax + (seg.bx - seg.ax) * endT,
+          seg.ay + (seg.by - seg.ay) * endT,
+          seg.az + (seg.bz - seg.az) * endT,
+          bounds
+        );
+      }
+      if (endT >= 1 - 1e-9) {
+        this.liveCarveSegIdx++;
+        this.liveCarveT = 0;
+      } else {
+        this.liveCarveT = endT;
+        break;
+      }
+    }
+    this.syncLiveStockGeometry(0, this.lastSim.cols - 1, 0, this.lastSim.rows - 1);
   }
 
   pausePlayback(): void {
@@ -296,6 +504,7 @@ export class Viewport3D {
       const first = this.timeline[0];
       this.spindleMesh.position.set(first.ax, first.ay, first.az);
     }
+    this.restoreFinalStockHeights();
     this.emitProgress();
   }
 
@@ -420,6 +629,8 @@ export class Viewport3D {
     this.timeline = [];
     this.timelineTotalSec = 0;
     this.lastSim = null;
+    this.simStockMesh = null;
+    this.simCurrentHeights = null;
     this.currentDoneLine = 0;
     this.maxStreamedLine = 0;
     this.actualPolyCursor = 0;
@@ -500,9 +711,12 @@ export class Viewport3D {
     this.addBatch(cutVerts, this.cutMat, this.pathGroup);
   }
 
-  renderSimulation(sim: SimResult): void {
+  renderSimulation(sim: SimResult, tool?: { type: string; diameterMm: number; angleDeg?: number }): void {
     this.clear();
     this.lastSim = sim;
+    if (tool) {
+      this.simTool = tool;
+    }
 
     const { cols, rows, heights, stock } = sim;
     if (stock && stock.heightZ > 0) {
@@ -516,26 +730,46 @@ export class Viewport3D {
         rows - 1
       );
       const pos = geo.attributes.position;
+      const colors = new Float32Array(rows * cols * 3);
       for (let r = 0; r < rows; r++) {
         for (let c = 0; c < cols; c++) {
           const idx = r * cols + c;
-          const z = heights[idx] - stock.heightZ;
+          const h = heights[idx];
+          const z = h - stock.heightZ;
           const vIdx = (rows - 1 - r) * cols + c;
           pos.setZ(vIdx, z);
+          const cutDepth = Math.max(0, stock.heightZ - h);
+          if (cutDepth < 0.02) {
+            // Uncut top stock surface (warm wood)
+            colors[vIdx * 3] = 0.68;
+            colors[vIdx * 3 + 1] = 0.53;
+            colors[vIdx * 3 + 2] = 0.35;
+          } else {
+            // Carved / machined region shaded by depth
+            const t = Math.min(1, cutDepth / Math.max(1, stock.heightZ * 0.6));
+            colors[vIdx * 3] = 0.42 - t * 0.2;
+            colors[vIdx * 3 + 1] = 0.28 - t * 0.14;
+            colors[vIdx * 3 + 2] = 0.17 - t * 0.08;
+          }
         }
       }
+      geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
       geo.translate(((cols - 1) * stock.resolutionMm) / 2, ((rows - 1) * stock.resolutionMm) / 2, 0);
       geo.computeVertexNormals();
 
       const mat = new THREE.MeshStandardMaterial({
-        color: 0x8b6f47,
-        roughness: 0.75,
-        metalness: 0.05,
+        vertexColors: true,
+        flatShading: false,
+        roughness: 0.78,
+        metalness: 0.04,
         transparent: true,
-        opacity: 0.78,
+        opacity: 0.95,
         side: THREE.DoubleSide,
       });
-      this.stockGroup.add(new THREE.Mesh(geo, mat));
+      const mesh = new THREE.Mesh(geo, mat);
+      this.simStockMesh = mesh;
+      this.simCurrentHeights = new Float32Array(heights);
+      this.stockGroup.add(mesh);
     }
 
     // Batch all segments into 3 LineSegments draw calls (rapid, plunge, cut)
@@ -567,6 +801,7 @@ export class Viewport3D {
         this.timeline.push({
           ax: a.x, ay: a.y, az: a.z,
           bx: b.x, by: b.y, bz: b.z,
+          rapid: poly.kind === 'rapid',
           startSec: tCursor,
           endSec: tCursor + segDur,
         });
