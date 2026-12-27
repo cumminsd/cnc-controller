@@ -6,40 +6,61 @@ const sessionId = `ui-${Math.random().toString(36).slice(2, 10)}`;
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
   <div class="topbar">
-    <div class="tabs">
-      <button class="tab-btn active" data-mode="design">Design / CAM</button>
-      <button class="tab-btn" data-mode="sim">Simulate</button>
-      <button class="tab-btn" data-mode="run">Run / Control</button>
-      <button class="tab-btn" data-mode="tools">Tools / Wizards</button>
-      <button class="tab-btn" data-mode="config">Configure</button>
+    <div style="display:flex; align-items:center; gap:10px;">
+      <div class="file-menu-wrap">
+        <button id="btn-file-menu" class="btn btn-icon">File ▾</button>
+        <div id="file-menu-dropdown" class="file-dropdown">
+          <button class="file-menu-item" id="fm-new"><span>New Project</span><kbd>Ctrl+N</kbd></button>
+          <button class="file-menu-item" id="fm-open"><span>Open Project (.cncproj)…</span><kbd>Ctrl+O</kbd></button>
+          <button class="file-menu-item" id="fm-save"><span>Save Project</span><kbd>Ctrl+S</kbd></button>
+          <button class="file-menu-item" id="fm-saveas"><span>Save Project As…</span></button>
+          <button class="file-menu-item" id="fm-discard"><span>Discard Changes</span></button>
+          <div class="file-menu-sep"></div>
+          <button class="file-menu-item" id="fm-export-nc"><span>Export G-Code (.nc)…</span></button>
+          <button class="file-menu-item" id="fm-open-nc"><span>Open External G-Code in Simulate…</span></button>
+        </div>
+      </div>
+      <div class="mode-primary">
+        <button class="tab-btn active" data-mode="design">✎ Design</button>
+        <button class="tab-btn tab-btn-machine" data-mode="run">
+          <span id="topbar-machine-dot" class="status-dot"></span>
+          <span>⚡ Machine Control</span>
+          <span id="topbar-machine-state" style="font-size:11px; opacity:0.85;">(Disconnected)</span>
+        </button>
+      </div>
     </div>
     <div class="status-pill">
       <span id="version-badge" style="color:var(--text-muted);"></span>
     </div>
     <div class="safety">
-      <button id="btn-remote-qr" class="btn btn-icon" title="Mobile Remote &amp; Stream Deck Pairing">📱 Remote</button>
-      <button id="btn-update" class="btn btn-icon" title="Check for OTA Updates">↻ Update</button>
-      <button id="btn-theme" class="btn btn-icon" title="Toggle Dark/Light Theme">☀ Light</button>
+      <button class="tab-btn" data-mode="tools">🔧 Wizards</button>
+      <button id="btn-settings" class="btn btn-icon" title="Settings (General, Machines, Tools)">⚙ Settings</button>
     </div>
   </div>
 
   <div id="project-bar" class="project-bar" data-modes="design sim">
+    <button id="btn-proj-new" class="btn btn-icon" title="New Project (Ctrl+N)">+</button>
     <div id="proj-tabs" class="proj-tabs"></div>
-    <div class="proj-actions">
-      <button id="btn-proj-new" class="btn btn-icon">+ New</button>
-      <button id="btn-proj-open" class="btn btn-icon">Open…</button>
-      <button id="btn-proj-save" class="btn btn-icon btn-primary">Save</button>
-      <button id="btn-proj-saveas" class="btn btn-icon">Save As…</button>
-      <input id="proj-open-input" type="file" accept=".cncproj,.yaml,.yml,.json" style="display:none;" />
-    </div>
+    <input id="proj-open-input" type="file" accept=".cncproj,.yaml,.yml,.json" style="display:none;" />
   </div>
 
   <div class="workspace" id="workspace" data-mode="design">
     <!-- LEFT PANEL -->
     <div class="panel panel-left">
       <div data-modes="design" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto; overflow-x:hidden; min-width:0;">
-        <div id="design-stock-card" style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
-          <strong>Stock &amp; Origin</strong>
+        <div class="ui-section">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+            <span class="ui-section-title">Project</span>
+            <div style="display:flex; gap:4px;">
+              <button id="btn-proj-discard" class="btn btn-icon" title="Discard unsaved changes">Discard</button>
+              <button id="btn-proj-quick-save" class="btn btn-primary btn-icon" title="Save Project (Ctrl+S)">Save</button>
+            </div>
+          </div>
+          <label class="cfg-field">Project Name <input id="proj-name-input" placeholder="Project Name" /></label>
+        </div>
+
+        <div id="design-stock-card" class="ui-section">
+          <span class="ui-section-title">Stock</span>
           <div class="cfg-grid-2">
             <label class="cfg-field">Shape
               <select id="stock-shape">
@@ -63,23 +84,25 @@ app.innerHTML = `
           <label class="cfg-field">Material <input id="stock-mat" placeholder="e.g. Walnut, Aluminum 6061" value="Plywood / Hardwood" /></label>
         </div>
 
-        <strong>Design File</strong>
-        <div style="display:flex; gap:8px; align-items:center;">
-          <button id="btn-design-choose-file" class="btn">Choose File…</button>
-          <span id="design-file-label" style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file selected</span>
-        </div>
-        <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg,.stl,.obj" style="display:none;" />
-        <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
-          Select an SVG, DXF, PNG, JPG, STL, or OBJ file, or enter text below.
-        </div>
-        <div style="display:flex; gap:6px; align-items:center;">
-          <input id="cam-text-input" placeholder="Single-line text..." style="flex:1;" />
-          <input id="cam-text-height" type="number" step="2" value="20" title="Height (mm)" style="width:58px;" />
-          <button id="btn-cam-text" class="btn btn-icon" title="Generate single-line vector text">Text</button>
+        <div class="ui-section">
+          <span class="ui-section-title">Design File</span>
+          <div style="display:flex; gap:8px; align-items:center;">
+            <button id="btn-design-choose-file" class="btn">Choose File…</button>
+            <span id="design-file-label" style="font-size:12px; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">No file selected</span>
+          </div>
+          <input id="design-file" type="file" accept=".svg,.dxf,.png,.jpg,.jpeg,.stl,.obj" style="display:none;" />
+          <div id="design-hint" style="font-size:12px; color:var(--text-muted);">
+            Select an SVG, DXF, PNG, JPG, STL, or OBJ file, or enter text below.
+          </div>
+          <div style="display:flex; gap:6px; align-items:center;">
+            <input id="cam-text-input" placeholder="Single-line text..." style="flex:1;" />
+            <input id="cam-text-height" type="number" step="2" value="20" title="Height (mm)" style="width:58px;" />
+            <button id="btn-cam-text" class="btn btn-icon" title="Generate single-line vector text">Text</button>
+          </div>
         </div>
 
-        <div id="cam-vector-fields" style="display:none; flex-direction:column; gap:10px;">
-          <strong>2.5D CAM (SVG / DXF)</strong>
+        <div id="cam-vector-fields" class="ui-section" style="display:none;">
+          <span class="ui-section-title">2.5D CAM (SVG / DXF)</span>
           <label class="cfg-field">Tool
             <select id="cam-tool-select"></select>
           </label>
@@ -96,27 +119,28 @@ app.innerHTML = `
           <label class="cfg-field">Target Depth (mm)
             <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
           </label>
-          <div style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
-            <strong>2D Model Transform (CW)</strong>
-            <div class="cfg-grid-2">
-              <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
-              <label class="cfg-field">Rotate CW (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
-            </div>
-            <div class="cfg-grid-2">
-              <label class="cfg-field">Offset X (mm) <input id="tr-tx" type="number" step="1" value="0" /></label>
-              <label class="cfg-field">Offset Y (mm) <input id="tr-ty" type="number" step="1" value="0" /></label>
-            </div>
-            <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
-              <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
-              <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
-              <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
-            </div>
+        </div>
+
+        <div id="cam-transform-card" class="ui-section" style="display:none;">
+          <span class="ui-section-title">2D Model Transform (CW)</span>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
+            <label class="cfg-field">Rotate CW (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
+          </div>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Offset X (mm) <input id="tr-tx" type="number" step="1" value="0" /></label>
+            <label class="cfg-field">Offset Y (mm) <input id="tr-ty" type="number" step="1" value="0" /></label>
+          </div>
+          <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
+            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
           </div>
           <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
         </div>
 
-        <div id="cam-raster-fields" style="display:none; flex-direction:column; gap:10px;">
-          <strong>Raster Relief (PNG / JPG)</strong>
+        <div id="cam-raster-fields" class="ui-section" style="display:none;">
+          <span class="ui-section-title">Raster Relief (PNG / JPG)</span>
           <label class="cfg-field">Finish Tool
             <select id="raster-tool-select"></select>
           </label>
@@ -130,8 +154,8 @@ app.innerHTML = `
           <button id="btn-raster-gen" class="btn btn-primary">Generate Relief</button>
         </div>
 
-        <div id="cam-mesh-fields" style="display:none; flex-direction:column; gap:8px;">
-          <strong>3D Mesh CAM (STL / OBJ)</strong>
+        <div id="cam-mesh-fields" class="ui-section" style="display:none;">
+          <span class="ui-section-title">3D Mesh CAM (STL / OBJ)</span>
           <div id="mesh-info" style="font-size:12px; color:var(--text-muted);">No mesh loaded</div>
           <label class="cfg-field">Strategy
             <select id="mesh-strategy">
@@ -366,13 +390,6 @@ app.innerHTML = `
           <button id="btn-disconnect" class="btn" style="flex:1;">Disconnect</button>
         </div>
       </div>
-      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
-        <div style="display:flex; justify-content:space-between; align-items:center;">
-          <strong>Machine Profiles</strong>
-          <button id="cfg-machine-new" class="btn btn-primary btn-icon">+ New Machine</button>
-        </div>
-        <div id="cfg-machine-list" class="cfg-list"></div>
-      </div>
     </div>
 
     <!-- DESIGN CENTER PANEL -->
@@ -398,10 +415,10 @@ app.innerHTML = `
       </div>
       <textarea id="design-gcode" rows="4" spellcheck="false" placeholder="Generated G-code will appear here..."></textarea>
       <div class="action-bar">
-        <button id="btn-save-gcode" class="btn btn-primary">Save G-Code (.nc)</button>
+        <button id="btn-save-gcode" class="btn">Export G-Code (.nc)</button>
         <div class="action-bar-group">
-          <button id="btn-design-to-sim" class="btn">Send to Simulate →</button>
-          <button id="btn-design-to-run" class="btn btn-resume">Send to Run →</button>
+          <button id="btn-design-to-sim" class="btn btn-primary">Simulate →</button>
+          <button id="btn-design-to-run" class="btn btn-resume">Queue for Machine →</button>
         </div>
       </div>
     </div>
@@ -442,7 +459,10 @@ app.innerHTML = `
       <textarea id="sim-gcode" rows="4" spellcheck="false" placeholder="Load a G-code file or send a job from Design / Wizards..."></textarea>
       <input id="sim-gcode-file" type="file" accept=".nc,.gcode,.tap,.txt" style="display:none;" />
       <div class="action-bar">
-        <button id="btn-load-gcode-sim" class="btn">Load G-Code</button>
+        <div class="action-bar-group">
+          <button id="btn-sim-back-design" class="btn">← Back to Design</button>
+          <button id="btn-load-gcode-sim" class="btn">Load G-Code</button>
+        </div>
         <div class="tape-bar">
           <button id="btn-sim-rew" class="btn btn-tape" title="Reverse / Forward">
             <svg viewBox="0 0 24 24"><path d="M11 18V6l-8.5 6 8.5 6zm.5-6l8.5 6V6l-8.5 6z"/></svg>
@@ -457,7 +477,7 @@ app.innerHTML = `
             <svg viewBox="0 0 24 24"><path d="M4 18l8.5-6L4 6v12zm9-12v12l8.5-6L13 6z"/></svg>
           </button>
         </div>
-        <button id="btn-sim-to-run" class="btn btn-resume">Send to Run →</button>
+        <button id="btn-sim-to-run" class="btn btn-resume">Queue for Machine →</button>
       </div>
     </div>
 
@@ -487,12 +507,20 @@ app.innerHTML = `
       <div class="action-bar">
         <div class="action-bar-group">
           <button id="btn-load-gcode-run" class="btn">Load G-Code</button>
+          <button id="btn-clear-run" class="btn" title="Clear current job">Clear Job</button>
           <button id="btn-trace-outline" class="btn" title="Rapid/trace XY bounding box of loaded G-code">Trace Outline</button>
           <label style="display:inline-flex; align-items:center; gap:4px; font-size:12px; width:auto;" title="Optional low-power laser S-value during outline (0 = off)">
             Laser S <input id="outline-laser" type="number" min="0" max="1000" step="10" value="0" style="width:60px; padding:4px 6px;" />
           </label>
         </div>
         <button id="btn-stream" class="btn btn-resume">Run Job</button>
+      </div>
+      <div style="display:flex; flex-direction:column; gap:4px; margin-top:4px;">
+        <div style="display:flex; justify-content:space-between; align-items:center;">
+          <strong style="font-size:12px;">Machine Job Queue</strong>
+          <span id="run-queue-count" style="font-size:11px; color:var(--text-muted);">0 queued</span>
+        </div>
+        <div id="run-queue-list" class="queue-list"></div>
       </div>
     </div>
 
@@ -666,24 +694,6 @@ app.innerHTML = `
         <div id="macro-list" class="macro-grid"></div>
       </div>
 
-      <div data-modes="config" style="display:flex; flex-direction:column; gap:10px; flex:1; min-height:0;">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
-          <strong>Tool Library</strong>
-          <div style="display:flex; gap:6px; align-items:center;">
-            <select id="cfg-tool-filter" style="width:auto; padding:4px 26px 4px 8px; font-size:12px;">
-              <option value="all">All Types</option>
-              <option value="flat">Flat Endmills</option>
-              <option value="ball">Ball Nose</option>
-              <option value="vbit">V-Bits</option>
-              <option value="surfacing">Surfacing</option>
-              <option value="drill">Drills</option>
-            </select>
-            <button id="cfg-tool-new" class="btn btn-primary btn-icon">+ New Tool</button>
-          </div>
-        </div>
-        <div id="cfg-tool-list" class="cfg-list"></div>
-      </div>
-
       <strong data-modes="design sim run">Console</strong>
       <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:110px;"></div>
       <div data-modes="run" style="display:flex; gap:6px;">
@@ -819,6 +829,75 @@ app.innerHTML = `
       </div>
       <div class="modal-footer">
         <button id="probe-modal-done" class="btn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL (General, Machines, Tools) -->
+  <div id="settings-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(860px,94vw);">
+      <div class="modal-header">
+        <strong>Settings</strong>
+        <button id="settings-modal-close" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:auto;">
+        <div class="settings-layout">
+          <div class="settings-nav">
+            <button class="settings-nav-btn active" data-stab="general">General</button>
+            <button class="settings-nav-btn" data-stab="machines">Machines</button>
+            <button class="settings-nav-btn" data-stab="tools">Tools</button>
+          </div>
+          <div id="settings-pane-general" class="settings-pane">
+            <div class="ui-section">
+              <span class="ui-section-title">Appearance</span>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-size:13px;">Color Theme</span>
+                <button id="btn-theme" class="btn btn-icon" title="Toggle Dark/Light Theme">☀ Light</button>
+              </div>
+            </div>
+            <div class="ui-section">
+              <span class="ui-section-title">Remote &amp; Companion</span>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-size:13px;">Mobile Remote &amp; Stream Deck Pairing</span>
+                <button id="btn-remote-qr" class="btn btn-icon">📱 Open Pairing</button>
+              </div>
+            </div>
+            <div class="ui-section">
+              <span class="ui-section-title">Software Updates</span>
+              <div style="display:flex; justify-content:space-between; align-items:center;">
+                <span style="font-size:13px;">Check GitHub Releases for OTA Updates</span>
+                <button id="btn-update" class="btn btn-icon">↻ Check for Updates</button>
+              </div>
+            </div>
+          </div>
+          <div id="settings-pane-machines" class="settings-pane" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center;">
+              <strong>Machine Profiles</strong>
+              <button id="cfg-machine-new" class="btn btn-primary btn-icon">+ New Machine</button>
+            </div>
+            <div id="cfg-machine-list" class="cfg-list"></div>
+          </div>
+          <div id="settings-pane-tools" class="settings-pane" style="display:none;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+              <strong>Tool Library</strong>
+              <div style="display:flex; gap:6px; align-items:center;">
+                <select id="cfg-tool-filter" style="width:auto; padding:4px 26px 4px 8px; font-size:12px;">
+                  <option value="all">All Types</option>
+                  <option value="flat">Flat Endmills</option>
+                  <option value="ball">Ball Nose</option>
+                  <option value="vbit">V-Bits</option>
+                  <option value="surfacing">Surfacing</option>
+                  <option value="drill">Drills</option>
+                </select>
+                <button id="cfg-tool-new" class="btn btn-primary btn-icon">+ New Tool</button>
+              </div>
+            </div>
+            <div id="cfg-tool-list" class="cfg-list"></div>
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="settings-modal-done" class="btn">Close</button>
       </div>
     </div>
   </div>
@@ -1022,6 +1101,7 @@ let wantAutoReconnect = false;
 let reconnectInFlight = false;
 let runTotalLines = 0;
 let runStreamedLines = 0;
+let getActiveProjectDirty = (): boolean => false;
 
 function setDisabled(id: string, disabled: boolean): void {
   const el = document.getElementById(id) as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | null;
@@ -1040,6 +1120,10 @@ function updateControlStates(): void {
   setDisabled('btn-save-gcode', !designGcode);
   setDisabled('btn-design-to-sim', !designGcode);
   setDisabled('btn-design-to-run', !designGcode || currentMachineStatus === 'Run' || currentMachineStatus === 'Hold');
+  const dirty = getActiveProjectDirty();
+  setDisabled('btn-proj-quick-save', !dirty);
+  setDisabled('btn-proj-discard', !dirty);
+  setDisabled('fm-discard', !dirty);
 
   // Simulate
   const simPlaying = simViewport.isPlaybackActive();
@@ -1063,6 +1147,7 @@ function updateControlStates(): void {
 
   setDisabled('btn-stream', currentMachineStatus !== 'Idle' || !runGcode);
   setDisabled('btn-load-gcode-run', running || held);
+  setDisabled('btn-clear-run', running || held || !runGcode);
   setDisabled('btn-hold', !running);
   setDisabled('btn-resume', !held);
   setDisabled('btn-stop', !connected);
@@ -1120,12 +1205,23 @@ function updateControlStates(): void {
   setDisabled('cfg-m-detect-limits', !connected || running || held);
   setDisabled('cfg-machine-del', !editingMachineId || loadedProfiles.length <= 1);
   setDisabled('cfg-tool-del', !editingToolId);
+
+  const topDot = document.getElementById('topbar-machine-dot');
+  const topState = document.getElementById('topbar-machine-state');
+  if (topDot && topState) {
+    topDot.className = 'status-dot';
+    if (currentMachineStatus === 'Alarm') topDot.classList.add('alarm');
+    else if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') topDot.classList.add('running');
+    else if (currentMachineStatus !== 'Disconnected') topDot.classList.add('connected');
+    topState.textContent = `(${currentMachineStatus})`;
+  }
 }
 
 function setMode(mode: 'design' | 'sim' | 'run' | 'tools' | 'config'): void {
   workspaceEl.setAttribute('data-mode', mode);
+  const topbarMode = mode === 'sim' ? 'design' : mode;
   document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
-    btn.classList.toggle('active', btn.dataset.mode === mode);
+    btn.classList.toggle('active', btn.dataset.mode === topbarMode);
   });
   document.querySelectorAll<HTMLElement>('[data-modes]').forEach((el) => {
     const allowed = (el.dataset.modes || '').split(/\s+/);
@@ -1650,33 +1746,90 @@ async function pushToSimulate(gcode: string): Promise<void> {
   setMode('sim');
 }
 
-async function pushToRun(gcode: string): Promise<void> {
-  if (!gcode.trim()) {
-    log('No G-code to send to Run');
-    return;
-  }
-  if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
-    log('Cannot replace Run job while machine is running or paused.');
-    return;
-  }
-  if (runInUse && !window.confirm('Run / Control already has a job loaded. Replace it?')) {
-    return;
-  }
-  runInUse = true;
-  await loadRunGCode(gcode);
-  setMode('run');
+interface QueuedJob {
+  id: string;
+  name: string;
+  gcode: string;
 }
+const runQueue: QueuedJob[] = [];
+
+function renderRunQueue(): void {
+  const list = document.getElementById('run-queue-list');
+  const count = document.getElementById('run-queue-count');
+  if (!list || !count) return;
+  count.textContent = `${runQueue.length} queued`;
+  list.innerHTML = '';
+  for (const q of runQueue) {
+    const row = document.createElement('div');
+    row.className = 'queue-item';
+    const nameEl = document.createElement('span');
+    nameEl.textContent = q.name;
+    const actions = document.createElement('div');
+    actions.style.display = 'flex';
+    actions.style.gap = '4px';
+
+    const loadBtn = document.createElement('button');
+    loadBtn.className = 'btn btn-icon';
+    loadBtn.textContent = 'Load';
+    loadBtn.disabled = currentMachineStatus === 'Run' || currentMachineStatus === 'Hold';
+    loadBtn.addEventListener('click', async () => {
+      const idx = runQueue.findIndex((x) => x.id === q.id);
+      if (idx >= 0) runQueue.splice(idx, 1);
+      renderRunQueue();
+      runInUse = true;
+      await loadRunGCode(q.gcode);
+      notify(`Loaded "${q.name}" into Machine Control`, 'success');
+    });
+
+    const delBtn = document.createElement('button');
+    delBtn.className = 'btn btn-icon';
+    delBtn.textContent = '×';
+    delBtn.title = 'Remove from queue';
+    delBtn.addEventListener('click', () => {
+      const idx = runQueue.findIndex((x) => x.id === q.id);
+      if (idx >= 0) runQueue.splice(idx, 1);
+      renderRunQueue();
+    });
+
+    actions.append(loadBtn, delBtn);
+    row.append(nameEl, actions);
+    list.appendChild(row);
+  }
+}
+
+async function pushToRun(gcode: string, jobName?: string): Promise<void> {
+  if (!gcode.trim()) {
+    log('No G-code to queue for Machine Control');
+    return;
+  }
+  const name = jobName || activeProject()?.name || 'Job';
+  const busy = currentMachineStatus === 'Run' || currentMachineStatus === 'Hold' || runInUse;
+  if (!busy) {
+    runInUse = true;
+    await loadRunGCode(gcode);
+    setMode('run');
+    notify(`Loaded "${name}" into Machine Control`, 'success');
+    return;
+  }
+  runQueue.push({ id: `q-${Math.random().toString(36).slice(2, 8)}`, name, gcode });
+  renderRunQueue();
+  notify(`Queued "${name}" for Machine Control (${runQueue.length} in queue)`, 'success');
+}
+
+document.getElementById('btn-sim-back-design')!.addEventListener('click', () => {
+  setMode('design');
+});
 
 document.getElementById('btn-design-to-sim')!.addEventListener('click', () => {
   pushToSimulate((document.getElementById('design-gcode') as HTMLTextAreaElement).value);
 });
 
 document.getElementById('btn-design-to-run')!.addEventListener('click', () => {
-  pushToRun((document.getElementById('design-gcode') as HTMLTextAreaElement).value);
+  void pushToRun((document.getElementById('design-gcode') as HTMLTextAreaElement).value);
 });
 
 document.getElementById('btn-sim-to-run')!.addEventListener('click', () => {
-  pushToRun((document.getElementById('sim-gcode') as HTMLTextAreaElement).value);
+  void pushToRun((document.getElementById('sim-gcode') as HTMLTextAreaElement).value);
 });
 
 document.getElementById('btn-stream')!.addEventListener('click', async () => {
@@ -1848,6 +2001,29 @@ simGcodeFileInput.addEventListener('change', async () => {
 });
 
 const runGcodeFileInput = document.getElementById('run-gcode-file') as HTMLInputElement;
+document.getElementById('btn-clear-run')!.addEventListener('click', async () => {
+  if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
+    log('Cannot clear job while machine is running or paused.');
+    return;
+  }
+  runInUse = false;
+  (document.getElementById('run-gcode') as HTMLTextAreaElement).value = '';
+  runViewport.clear();
+  document.getElementById('run-summary')!.textContent = 'No job loaded';
+  document.getElementById('run-bounds-badge')!.textContent = 'No G-code loaded';
+  document.getElementById('run-progress-text')!.textContent = 'Idle (0%)';
+  (document.getElementById('run-progress-bar') as HTMLProgressElement).value = 0;
+
+  if (runQueue.length > 0 && window.confirm(`Load the next queued job "${runQueue[0].name}"?\nClick Cancel to leave Machine Control empty.`)) {
+    const next = runQueue.shift()!;
+    renderRunQueue();
+    runInUse = true;
+    await loadRunGCode(next.gcode);
+    notify(`Loaded "${next.name}" into Machine Control`, 'success');
+    return;
+  }
+  updateControlStates();
+});
 document.getElementById('btn-load-gcode-run')!.addEventListener('click', async () => {
   if (currentMachineStatus === 'Run' || currentMachineStatus === 'Hold') {
     log('Cannot load a new Run job while machine is running or paused.');
@@ -3295,6 +3471,7 @@ document.getElementById('btn-reload-source')!.addEventListener('click', async ()
 function setDesignFileKind(kind: 'none' | 'vector' | 'raster' | 'mesh'): void {
   document.getElementById('design-hint')!.style.display = kind === 'none' ? 'block' : 'none';
   document.getElementById('cam-vector-fields')!.style.display = kind === 'vector' ? 'flex' : 'none';
+  document.getElementById('cam-transform-card')!.style.display = kind === 'vector' ? 'flex' : 'none';
   document.getElementById('cam-vector-params')!.style.display = kind === 'vector' ? 'flex' : 'none';
   document.getElementById('cam-raster-fields')!.style.display = kind === 'raster' ? 'flex' : 'none';
   document.getElementById('cam-mesh-fields')!.style.display = kind === 'mesh' ? 'flex' : 'none';
@@ -3325,6 +3502,10 @@ async function loadDesignPayload(
   textContent?: string,
   base64Content?: string
 ): Promise<void> {
+  if (!fileName || fileName === 'No file selected') {
+    setDesignFileKind('none');
+    return;
+  }
   currentSourcePath = sourcePath;
   document.getElementById('design-file-label')!.textContent = fileName;
   const lower = fileName.toLowerCase();
@@ -3574,6 +3755,7 @@ document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
     document.getElementById('design-bounds-badge')!.textContent = 'Toolpath Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
+    markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`CAM error: ${(err as Error).message}`);
@@ -3622,6 +3804,7 @@ document.getElementById('btn-raster-gen')!.addEventListener('click', async () =>
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${gouges}`;
     document.getElementById('design-bounds-badge')!.textContent = 'Relief Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of relief G-code`);
+    markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`Raster CAM error: ${(err as Error).message}`);
@@ -3936,6 +4119,7 @@ document.getElementById('btn-mesh-gen')!.addEventListener('click', async () => {
       `Est: ${(res.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${res.simulation?.gougeWarnings?.length ?? 0}`;
     document.getElementById('design-bounds-badge')!.textContent = '3D Toolpath Ready';
     log(`Generated ${res.gcode.split('\n').length} lines of 3D mesh G-code`);
+    markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`3D mesh CAM error: ${(err as Error).message}`);
@@ -3958,6 +4142,7 @@ document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
     document.getElementById('design-file-label')!.textContent = `Text: "${text}"`;
     document.getElementById('design-summary')!.textContent = `Generated ${importedShapes.length} text strokes`;
     log(`Generated ${importedShapes.length} single-line text strokes for "${text}"`);
+    markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
     log(`Text CAM error: ${(err as Error).message}`);
@@ -4274,6 +4459,7 @@ function makeDefaultProject(name = 'Untitled 1'): ProjectWorkspace {
 
 let projects: ProjectWorkspace[] = [makeDefaultProject('Project 1')];
 let activeProjectId = projects[0].id;
+getActiveProjectDirty = () => Boolean(activeProject()?.dirty);
 
 function activeProject(): ProjectWorkspace {
   return projects.find((p) => p.id === activeProjectId) || projects[0];
@@ -4285,6 +4471,7 @@ function applyStockOutlineToViewports(st: ProjectStock): void {
 }
 
 function syncStockInputsFromProject(p: ProjectWorkspace): void {
+  setVal('proj-name-input', p.name || '');
   setVal('stock-shape', p.stock.shape);
   setVal('stock-origin', p.stock.originXy || 'front-left');
   setVal('stock-w', p.stock.widthX);
@@ -4376,6 +4563,8 @@ function restoreParamsToUI(params?: Record<string, any>): void {
 function saveActiveProjectFromUI(): void {
   const p = activeProject();
   if (!p) return;
+  const typedName = (document.getElementById('proj-name-input') as HTMLInputElement).value.trim();
+  if (typedName) p.name = typedName;
   p.stock = {
     shape: ((document.getElementById('stock-shape') as HTMLSelectElement).value as ProjectStock['shape']) || 'rectangle',
     originXy: (document.getElementById('stock-origin') as HTMLSelectElement).value || 'front-left',
@@ -4386,7 +4575,8 @@ function saveActiveProjectFromUI(): void {
     material: (document.getElementById('stock-mat') as HTMLInputElement).value.trim(),
   };
   p.sourcePath = currentSourcePath;
-  p.sourceName = document.getElementById('design-file-label')!.textContent || '';
+  const rawLabel = document.getElementById('design-file-label')!.textContent || '';
+  p.sourceName = rawLabel === 'No file selected' ? '' : rawLabel;
   p.shapes = importedShapes;
   p.originalShapes = originalShapes;
   p.rasterBase64 = rasterBase64;
@@ -4401,8 +4591,19 @@ function renderProjectTabs(): void {
   for (const p of projects) {
     const tab = document.createElement('div');
     tab.className = `proj-tab${p.id === activeProjectId ? ' active' : ''}`;
+    tab.title = p.filePath ? p.filePath : 'Unsaved project (no file yet)';
     const label = document.createElement('span');
     label.textContent = `${p.name}${p.dirty ? '*' : ''}`;
+    label.addEventListener('dblclick', (ev) => {
+      ev.stopPropagation();
+      const nextName = window.prompt('Rename project:', p.name);
+      if (nextName && nextName.trim()) {
+        p.name = nextName.trim();
+        p.dirty = true;
+        if (p.id === activeProjectId) setVal('proj-name-input', p.name);
+        renderProjectTabs();
+      }
+    });
     tab.appendChild(label);
     tab.addEventListener('click', () => activateProject(p.id));
     if (projects.length > 1) {
@@ -4418,11 +4619,12 @@ function renderProjectTabs(): void {
     }
     bar.appendChild(tab);
   }
+  updateControlStates();
 }
 
-function activateProject(id: string): void {
+function activateProject(id: string, skipSave = false): void {
   if (id === activeProjectId) return;
-  saveActiveProjectFromUI();
+  if (!skipSave) saveActiveProjectFromUI();
   activeProjectId = id;
   const p = activeProject();
   syncStockInputsFromProject(p);
@@ -4462,21 +4664,145 @@ function closeProject(id: string): void {
   }
 }
 
-['stock-shape', 'stock-origin', 'stock-w', 'stock-d', 'stock-z', 'stock-mat'].forEach((id) => {
-  document.getElementById(id)!.addEventListener('input', () => {
+function markActiveProjectDirty(): void {
+  const p = activeProject();
+  if (!p) return;
+  p.dirty = true;
+  renderProjectTabs();
+}
+
+const designPanelEl = document.querySelector<HTMLElement>('.panel-left [data-modes="design"]');
+if (designPanelEl) {
+  const onDesignEdit = () => {
     saveActiveProjectFromUI();
     const p = activeProject();
+    if (!p) return;
     p.dirty = true;
     applyStockOutlineToViewports(p.stock);
     renderProjectTabs();
-  });
-});
+  };
+  designPanelEl.addEventListener('input', onDesignEdit);
+  designPanelEl.addEventListener('change', onDesignEdit);
+}
+const designParamsEl = document.getElementById('cam-vector-params');
+if (designParamsEl) {
+  designParamsEl.addEventListener('input', markActiveProjectDirty);
+  designParamsEl.addEventListener('change', markActiveProjectDirty);
+}
+document.getElementById('design-gcode')!.addEventListener('input', markActiveProjectDirty);
 
-document.getElementById('btn-proj-new')!.addEventListener('click', () => {
+// File dropdown & keyboard shortcuts
+const fileMenuDropdown = document.getElementById('file-menu-dropdown')!;
+document.getElementById('btn-file-menu')!.addEventListener('click', (ev) => {
+  ev.stopPropagation();
+  fileMenuDropdown.classList.toggle('open');
+});
+document.addEventListener('click', () => fileMenuDropdown.classList.remove('open'));
+
+function createNewProject(): void {
   saveActiveProjectFromUI();
   const next = makeDefaultProject(`Project ${projects.length + 1}`);
   projects.push(next);
   activateProject(next.id);
+}
+
+async function openProjectFlow(): Promise<void> {
+  try {
+    const res = await postJSON('/api/projects/open', {});
+    if (res.supported === false) {
+      projOpenInput.click();
+      return;
+    }
+    if (!res.canceled && res.project) {
+      await loadOpenedProject(res.project);
+    }
+  } catch (err) {
+    log(`Open project error: ${(err as Error).message}`);
+  }
+}
+
+document.getElementById('btn-proj-new')!.addEventListener('click', createNewProject);
+document.getElementById('btn-proj-quick-save')!.addEventListener('click', () => void saveActiveProject(false));
+
+async function discardActiveProjectChanges(): Promise<void> {
+  const p = activeProject();
+  if (!p || !p.dirty) return;
+  const msg = p.filePath
+    ? `Discard all unsaved changes to "${p.name}" and reload from disk?`
+    : `Discard all unsaved changes to "${p.name}" and reset to blank?`;
+  if (!window.confirm(msg)) return;
+
+  const idx = projects.findIndex((x) => x.id === p.id);
+  if (idx < 0) return;
+
+  if (!p.filePath) {
+    const fresh = makeDefaultProject(p.name);
+    fresh.id = p.id;
+    projects[idx] = fresh;
+    activeProjectId = '';
+    activateProject(fresh.id, true);
+    notify(`Discarded changes to "${p.name}"`, 'info');
+    return;
+  }
+
+  try {
+    const res = await postJSON('/api/projects/open', { path: p.filePath });
+    if (res.project) {
+      const reloaded = buildProjectWorkspace(res.project);
+      reloaded.id = p.id;
+      projects[idx] = reloaded;
+      activeProjectId = '';
+      await applyOpenedProjectToTab(reloaded);
+      notify(`Reverted "${reloaded.name}" to saved file`, 'info');
+    }
+  } catch (err) {
+    log(`Discard changes error: ${(err as Error).message}`);
+  }
+}
+
+document.getElementById('btn-proj-discard')!.addEventListener('click', () => void discardActiveProjectChanges());
+document.getElementById('fm-discard')!.addEventListener('click', () => void discardActiveProjectChanges());
+
+// Settings Modal
+const settingsModal = document.getElementById('settings-modal')!;
+document.getElementById('btn-settings')!.addEventListener('click', () => settingsModal.classList.add('open'));
+['settings-modal-close', 'settings-modal-done'].forEach((id) =>
+  document.getElementById(id)!.addEventListener('click', () => settingsModal.classList.remove('open'))
+);
+document.querySelectorAll<HTMLButtonElement>('.settings-nav-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const tab = btn.dataset.stab!;
+    document.querySelectorAll('.settings-nav-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    ['general', 'machines', 'tools'].forEach((p) => {
+      document.getElementById(`settings-pane-${p}`)!.style.display = p === tab ? 'flex' : 'none';
+    });
+  });
+});
+document.getElementById('fm-new')!.addEventListener('click', createNewProject);
+document.getElementById('fm-open')!.addEventListener('click', () => void openProjectFlow());
+document.getElementById('fm-save')!.addEventListener('click', () => void saveActiveProject(false));
+document.getElementById('fm-saveas')!.addEventListener('click', () => void saveActiveProject(true));
+document.getElementById('fm-export-nc')!.addEventListener('click', () => {
+  document.getElementById('btn-save-gcode')!.click();
+});
+document.getElementById('fm-open-nc')!.addEventListener('click', () => {
+  setMode('sim');
+  document.getElementById('btn-load-gcode-sim')!.click();
+});
+
+window.addEventListener('keydown', (ev) => {
+  if (!(ev.ctrlKey || ev.metaKey)) return;
+  const k = ev.key.toLowerCase();
+  if (k === 's') {
+    ev.preventDefault();
+    void saveActiveProject(ev.shiftKey);
+  } else if (k === 'o') {
+    ev.preventDefault();
+    void openProjectFlow();
+  } else if (k === 'n') {
+    ev.preventDefault();
+    createNewProject();
+  }
 });
 
 async function saveActiveProject(saveAs: boolean): Promise<void> {
@@ -4508,23 +4834,20 @@ async function saveActiveProject(saveAs: boolean): Promise<void> {
     }
     if (!res.canceled && res.project) {
       p.filePath = res.path || res.project.filePath || p.filePath;
-      const base = p.filePath.split(/[\\/]/).pop() || p.name;
-      p.name = base.replace(/\.cncproj$/i, '');
+      const base = p.filePath.split(/[\\/]/).pop() || p.filePath;
       p.dirty = false;
       renderProjectTabs();
-      notify(`Saved project ${base}`, 'success');
+      notify(`Saved "${p.name}" to ${base}`, 'success');
     }
   } catch (err) {
     log(`Save project error: ${(err as Error).message}`);
   }
 }
 
-document.getElementById('btn-proj-save')!.addEventListener('click', () => void saveActiveProject(false));
-document.getElementById('btn-proj-saveas')!.addEventListener('click', () => void saveActiveProject(true));
+// Save/SaveAs handled via File menu & Ctrl+S
 
-async function loadOpenedProject(proj: any): Promise<void> {
-  saveActiveProjectFromUI();
-  const opened: ProjectWorkspace = {
+function buildProjectWorkspace(proj: any): ProjectWorkspace {
+  return {
     id: proj.id || `proj-${Math.random().toString(36).slice(2, 9)}`,
     name: proj.name || 'Opened Project',
     filePath: proj.filePath || '',
@@ -4549,34 +4872,60 @@ async function loadOpenedProject(proj: any): Promise<void> {
     designGCode: proj.generatedGcode || '',
     simGCode: proj.generatedGcode || '',
   };
-  projects.push(opened);
-  activateProject(opened.id);
+}
+
+async function applyOpenedProjectToTab(opened: ProjectWorkspace): Promise<void> {
+  activateProject(opened.id, true);
   if (opened.sourceName && (opened.sourceContent || opened.rasterBase64)) {
     await loadDesignPayload(opened.sourcePath || opened.sourceName, opened.sourceName, opened.sourceContent, opened.rasterBase64);
     restoreParamsToUI(opened.params);
-    if (opened.designGCode) {
-      (document.getElementById('design-gcode') as HTMLTextAreaElement).value = opened.designGCode;
-    }
-    updateControlStates();
+  } else {
+    restoreParamsToUI(opened.params);
   }
+  if (opened.designGCode) {
+    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = opened.designGCode;
+    try {
+      const parsed = await postJSON('/api/gcode/parse', {
+        gcode: opened.designGCode,
+        stock: getActiveStock(),
+        toolRadiusMm: 3.0,
+        limits: activeProfile?.limits,
+      });
+      designViewport.renderSimulation(parsed.simulation);
+      document.getElementById('design-summary')!.textContent =
+        `Est: ${(parsed.simulation?.totalDurationSec ?? 0).toFixed(1)}s | Gouges: ${parsed.simulation?.gougeWarnings?.length ?? 0}`;
+      document.getElementById('design-bounds-badge')!.textContent = 'Toolpath Loaded';
+    } catch {
+      // Ignore preview parse errors on open
+    }
+  }
+  updateControlStates();
+  opened.dirty = false;
+  renderProjectTabs();
+}
+
+async function loadOpenedProject(proj: any): Promise<void> {
+  saveActiveProjectFromUI();
+  const opened = buildProjectWorkspace(proj);
+  const replaceBlank =
+    projects.length === 1 &&
+    !projects[0].dirty &&
+    !projects[0].filePath &&
+    projects[0].sourceKind === 'none' &&
+    !projects[0].designGCode.trim() &&
+    !projects[0].simGCode.trim();
+  if (replaceBlank) {
+    projects[0] = opened;
+    activeProjectId = '';
+  } else {
+    projects.push(opened);
+  }
+  await applyOpenedProjectToTab(opened);
   notify(`Opened project "${opened.name}"`, 'success');
 }
 
 const projOpenInput = document.getElementById('proj-open-input') as HTMLInputElement;
-document.getElementById('btn-proj-open')!.addEventListener('click', async () => {
-  try {
-    const res = await postJSON('/api/projects/open', {});
-    if (res.supported === false) {
-      projOpenInput.click();
-      return;
-    }
-    if (!res.canceled && res.project) {
-      await loadOpenedProject(res.project);
-    }
-  } catch (err) {
-    log(`Open project error: ${(err as Error).message}`);
-  }
-});
+// Open Project handled via File menu & Ctrl+O
 
 projOpenInput.addEventListener('change', async (ev) => {
   const file = (ev.target as HTMLInputElement).files?.[0];

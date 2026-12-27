@@ -38,7 +38,7 @@ type Project struct {
 	SchemaVersion  int            `json:"schemaVersion" yaml:"schemaVersion"`
 	ID             string         `json:"id" yaml:"id,omitempty"`
 	Name           string         `json:"name" yaml:"name"`
-	FilePath       string         `json:"filePath,omitempty" yaml:"filePath,omitempty"`
+	FilePath       string         `json:"filePath,omitempty" yaml:"-"`
 	Stock          StockConfig    `json:"stock" yaml:"stock"`
 	SourceKind     string         `json:"sourceKind" yaml:"sourceKind"` // "none" | "vector" | "raster" | "mesh"
 	SourcePath     string         `json:"sourcePath,omitempty" yaml:"sourcePath,omitempty"`

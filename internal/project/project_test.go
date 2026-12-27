@@ -31,6 +31,9 @@ func TestProjectSaveLoadAndValidation(t *testing.T) {
 	if !strings.Contains(string(raw), "schemaVersion: 1") || !strings.Contains(string(raw), "material: Walnut") {
 		t.Fatalf("expected human-readable YAML output, got:\n%s", string(raw))
 	}
+	if strings.Contains(string(raw), "filePath:") {
+		t.Fatalf("filePath should not be serialized into YAML:\n%s", string(raw))
+	}
 
 	loaded, err := project.LoadFile(outPath)
 	if err != nil {
