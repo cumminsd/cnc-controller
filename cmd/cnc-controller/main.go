@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"path/filepath"
 	"runtime"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/cumminsd/cnc-controller/frontend"
@@ -42,6 +48,9 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to resolve settings path: %v", err)
 	}
+	ringHandler := server.NewLogRingHandler(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}), 150)
+	logger := slog.New(ringHandler)
+	slog.SetDefault(logger)
 	settingsStore, err := config.NewStore(settingsPath)
 	if err != nil {
 		log.Fatalf("failed to initialize settings store: %v", err)
@@ -83,8 +92,9 @@ func main() {
 	}
 
 	var (
-		srv *server.Server
-		app *application.App
+		srv          *server.Server
+		app          *application.App
+		forceClosing atomic.Bool
 	)
 	exePath, err := os.Executable()
 	if err != nil {
@@ -113,6 +123,14 @@ func main() {
 		Macros:     macrosStore,
 		Stats:      statsStore,
 		Updater:    up,
+		Logger:     logger,
+		LogRing:    ringHandler,
+		QuitApp: func() {
+			forceClosing.Store(true)
+			if app != nil {
+				app.Quit()
+			}
+		},
 		ListPorts:  controller.ListSerialPorts,
 		DialSerial: controller.OpenSerial,
 		DialTCP:    controller.OpenTCP,
@@ -152,10 +170,38 @@ func main() {
 		log.Fatalf("failed to initialize server: %v", err)
 	}
 
+	sigCtx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	mode := "desktop"
 	if *headless {
-		log.Printf("cnc-controller %s listening in headless mode on http://%s", ver, *addr)
-		if err := srv.ListenAndServe(); err != nil {
-			log.Fatalf("server exited: %v", err)
+		mode = "headless"
+	}
+	logger.Info("cnc-controller starting",
+		"version", ver,
+		"mode", mode,
+		"addr", *addr,
+		"goos", runtime.GOOS,
+		"goarch", runtime.GOARCH,
+		"configDir", filepath.Dir(settingsPath),
+	)
+
+	if *headless {
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- srv.ListenAndServe()
+		}()
+		select {
+		case err := <-errCh:
+			if err != nil {
+				log.Fatalf("server exited: %v", err)
+			}
+		case <-sigCtx.Done():
+			shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := srv.Shutdown(shutCtx); err != nil {
+				logger.Warn("graceful shutdown error", "err", err)
+			}
 		}
 		return
 	}
@@ -164,7 +210,16 @@ func main() {
 	// and auxiliary browser panels can connect to /ws reliably.
 	go func() {
 		if err := srv.ListenAndServe(); err != nil {
-			log.Printf("http/ws server exited: %v", err)
+			logger.Warn("http/ws server exited", "err", err)
+		}
+	}()
+	go func() {
+		<-sigCtx.Done()
+		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = srv.Shutdown(shutCtx)
+		if app != nil {
+			app.Quit()
 		}
 	}()
 
@@ -186,7 +241,12 @@ func main() {
 		InitialPosition: application.WindowCentered,
 	})
 
-	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+	win.OnWindowEvent(events.Common.WindowClosing, func(e *application.WindowEvent) {
+		if !forceClosing.Load() && srv.HasDirtyProjects() {
+			e.Cancel()
+			srv.RequestAppClose()
+			return
+		}
 		w, h := win.Size()
 		if w >= 640 && h >= 480 {
 			next := settingsStore.Get()

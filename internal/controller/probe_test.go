@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/cumminsd/cnc-controller/internal/controller"
+	"github.com/cumminsd/cnc-controller/internal/machine"
 )
 
 func TestProbeCornerBLAndTR(t *testing.T) {
@@ -228,5 +229,61 @@ func TestProbeHeightMapAndTLSReZero(t *testing.T) {
 		if err := ctrl.SendRealtime("s1", b); err != nil {
 			t.Fatalf("SendRealtime(0x%02x) error: %v", b, err)
 		}
+	}
+}
+
+func TestProbeCornerFailureAndCompleteToolChangeReZero(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ft.probeHandler = func(_ string) string {
+		return "[PRB:0.000,0.000,0.000:0]"
+	}
+	ctrl := controller.New(ft)
+	_ = ctrl.AcquireLock("s1")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	ctrl.Start(ctx)
+
+	_, err := ctrl.ProbeCorner(ctx, "s1", controller.ProbeCornerConfig{
+		Corner:          controller.CornerTR,
+		ProbeDiameterMM: 6.35,
+		MaxTravelMM:     20,
+		FeedMMPerMin:    100,
+	})
+	if err == nil {
+		t.Fatal("expected ProbeCorner error when [PRB:...:0] reports no contact")
+	}
+
+	ft.probeHandler = func(_ string) string {
+		return "[PRB:0.000,0.000,-12.500:1]"
+	}
+	m6Ch := make(chan struct{}, 1)
+	ctrl.OnEvent(func(ev controller.Event) {
+		if ev.Type == controller.EventToolChange {
+			select {
+			case m6Ch <- struct{}{}:
+			default:
+			}
+		}
+	})
+	streamErr := make(chan error, 1)
+	go func() {
+		streamErr <- ctrl.StreamLines(ctx, "s1", []string{"G0 X10 Y10", "T2 M6", "G1 X20 Y20 F500"})
+	}()
+	select {
+	case <-m6Ch:
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for M6 tool change")
+	}
+
+	if err := ctrl.CompleteToolChangeReZero(ctx, "s1", controller.ProbeZConfig{
+		MaxTravelMM:  25,
+		FeedMMPerMin: 100,
+		RetractMM:    5,
+	}, 15, machine.Axes{X: 40, Y: 50}, 14000); err != nil {
+		t.Fatalf("CompleteToolChangeReZero error = %v", err)
+	}
+	if err := <-streamErr; err != nil {
+		t.Fatalf("StreamLines after CompleteToolChangeReZero error = %v", err)
 	}
 }

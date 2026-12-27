@@ -58,8 +58,10 @@ export async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<
   if (msgEl) msgEl.textContent = label;
   overlay?.classList.add('open');
   if (busyDepth === 1) {
-    // Allow the browser to paint the busy overlay before heavy sync/async work starts.
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    // Wait two animation frames so Frame 1 is actually painted before heavy sync work starts.
+    await new Promise<void>((resolve) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    );
   }
   try {
     return await fn();

@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
-	"github.com/coder/websocket"
 	"github.com/cumminsd/cnc-controller/internal/config"
 	"github.com/cumminsd/cnc-controller/internal/controller"
 	"github.com/cumminsd/cnc-controller/internal/heightmap"
+	"github.com/cumminsd/cnc-controller/internal/machine"
 	"github.com/cumminsd/cnc-controller/internal/macro"
 	"github.com/cumminsd/cnc-controller/internal/mesh3d"
 	"github.com/cumminsd/cnc-controller/internal/profile"
@@ -59,12 +61,23 @@ type Config struct {
 	DialTCP        func(addr string, timeout time.Duration) (controller.Transport, error)
 	OpenFileDialog func(OpenFileOptions) (string, error)
 	SaveFileDialog func(SaveFileOptions) (string, error)
+	QuitApp        func()
+	Logger         *slog.Logger
+	LogRing        *LogRingHandler
 }
 
 // Server serves the CNC controller REST/WebSocket API and static web UI.
 type Server struct {
-	cfg Config
-	mux *http.ServeMux
+	cfg             Config
+	mux             *http.ServeMux
+	handler         http.Handler
+	httpSrv         *http.Server
+	logger          *slog.Logger
+	logRing         *LogRingHandler
+	startedAt       time.Time
+	lifecycleCtx    context.Context
+	lifecycleCancel context.CancelFunc
+	dirtyProjects   atomic.Bool
 
 	mu              sync.Mutex
 	ctrl            *controller.Controller
@@ -79,7 +92,7 @@ type Server struct {
 	loadedMesh *mesh3d.Mesh
 
 	wsMu    sync.Mutex
-	clients map[*websocket.Conn]struct{}
+	clients map[*wsClient]struct{}
 }
 
 // New validates Config and constructs a Server.
@@ -93,13 +106,30 @@ func New(cfg Config) (*Server, error) {
 	if cfg.Assets == nil {
 		return nil, fmt.Errorf("server static assets fs is required")
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+	lctx, lcancel := context.WithCancel(context.Background())
 
 	s := &Server{
-		cfg:     cfg,
-		mux:     http.NewServeMux(),
-		clients: make(map[*websocket.Conn]struct{}),
+		cfg:             cfg,
+		mux:             http.NewServeMux(),
+		logger:          logger,
+		logRing:         cfg.LogRing,
+		startedAt:       time.Now(),
+		lifecycleCtx:    lctx,
+		lifecycleCancel: lcancel,
+		clients:         make(map[*wsClient]struct{}),
 	}
 	s.registerRoutes()
+	s.handler = s.recoverMiddleware(s.requestLogMiddleware(s.mux))
+	s.httpSrv = &http.Server{
+		Addr:              s.cfg.Addr,
+		Handler:           s.handler,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	return s, nil
 }
 
@@ -168,37 +198,83 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/files/save", s.handleFileSave)
 	s.mux.HandleFunc("POST /api/projects/save", s.handleProjectSave)
 	s.mux.HandleFunc("POST /api/projects/open", s.handleProjectOpen)
+	s.mux.HandleFunc("POST /api/projects/dirty", s.handleProjectDirty)
+	s.mux.HandleFunc("POST /api/app/confirm-close", s.handleAppConfirmClose)
 	s.mux.HandleFunc("GET /ws", s.handleWS)
 	s.mux.Handle("GET /", http.FileServerFS(s.cfg.Assets))
 }
 
-// Handler returns the configured HTTP handler.
+// Handler returns the configured HTTP handler wrapped with recovery and request logging.
 func (s *Server) Handler() http.Handler {
-	return s.mux
+	return s.handler
 }
 
 // ListenAndServe starts the HTTP server on the configured address.
 func (s *Server) ListenAndServe() error {
-	srv := &http.Server{
-		Addr:              s.cfg.Addr,
-		Handler:           s.mux,
-		ReadHeaderTimeout: 10 * time.Second,
-		IdleTimeout:       60 * time.Second,
+	err := s.httpSrv.ListenAndServe()
+	if err == http.ErrServerClosed {
+		return nil
 	}
-	return srv.ListenAndServe()
+	return err
+}
+
+// Shutdown gracefully stops active streams, disconnects hardware, closes WebSockets, and drains HTTP.
+func (s *Server) Shutdown(ctx context.Context) error {
+	s.logger.Info("shutting down server")
+	s.lifecycleCancel()
+
+	s.mu.Lock()
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.transport != nil {
+		_ = s.transport.Close()
+	}
+	s.ctrl = nil
+	s.transport = nil
+	s.cancel = nil
+	s.activeSessionID = ""
+	s.mu.Unlock()
+
+	s.closeAllWS()
+	return s.httpSrv.Shutdown(ctx)
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]string{
-		"status":  "ok",
-		"version": s.cfg.Version,
-		"wsAddr":  s.cfg.Addr,
+	ctrl := s.activeController()
+	connected := ctrl != nil
+	status := string(machine.StatusDisconnected)
+	if connected {
+		status = string(ctrl.State().Status)
+	}
+	s.wsMu.Lock()
+	wsCount := len(s.clients)
+	s.wsMu.Unlock()
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":           "ok",
+		"version":          s.cfg.Version,
+		"wsAddr":           s.cfg.Addr,
+		"machineConnected": connected,
+		"machineStatus":    status,
+		"wsClients":        wsCount,
+		"uptimeSec":        int64(time.Since(s.startedAt).Seconds()),
 	})
 }
 
 // IsMachineActive reports whether a CNC machine is currently connected.
 func (s *Server) IsMachineActive() bool {
 	return s.activeController() != nil
+}
+
+// HasDirtyProjects reports whether the active UI has unsaved project changes.
+func (s *Server) HasDirtyProjects() bool {
+	return s.dirtyProjects.Load()
+}
+
+// RequestAppClose notifies connected UI clients to prompt the user about unsaved projects.
+func (s *Server) RequestAppClose() {
+	s.broadcastJSON(map[string]any{"type": "confirm_close"})
 }
 
 func (s *Server) requireController(w http.ResponseWriter) *controller.Controller {

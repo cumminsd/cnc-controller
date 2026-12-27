@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
+const STOCK_UNCUT_RGB = [0.68, 0.53, 0.35] as const;
+const GRID_LARGE_MM = 800;
+const GRID_MED_MM = 350;
+
 export interface SimPoint {
   x: number;
   y: number;
@@ -339,7 +343,7 @@ export class Viewport3D {
         pos.setZ(vIdx, h - hZ);
         const cutDepth = Math.max(0, hZ - h);
         if (cutDepth < 0.02) {
-          colAttr.setXYZ(vIdx, 0.68, 0.53, 0.35);
+          colAttr.setXYZ(vIdx, STOCK_UNCUT_RGB[0], STOCK_UNCUT_RGB[1], STOCK_UNCUT_RGB[2]);
         } else {
           const t = Math.min(1, cutDepth / denom);
           colAttr.setXYZ(vIdx, 0.42 - t * 0.2, 0.28 - t * 0.14, 0.17 - t * 0.08);
@@ -593,10 +597,12 @@ export class Viewport3D {
 
   setSpindlePosition(x: number, y: number, z: number): void {
     this.spindleMesh.position.set(x, y, z);
+    this.requestRender();
   }
 
   setTheme(theme: 'dark' | 'light'): void {
     this.scene.background = new THREE.Color(theme === 'light' ? 0xe2e8f0 : 0x0b0f14);
+    this.requestRender();
   }
 
   setStockVisible(visible: boolean): void {
@@ -623,7 +629,7 @@ export class Viewport3D {
     const w = Math.max(10, maxX - minX);
     const d = Math.max(10, maxY - minY);
     const maxDim = Math.max(w, d);
-    const step = maxDim > 800 ? 50 : maxDim > 350 ? 25 : 10;
+    const step = maxDim > GRID_LARGE_MM ? 50 : maxDim > GRID_MED_MM ? 25 : 10;
 
     // Table / spoilboard grid lines across [minX..maxX] x [minY..maxY] at Z = 0 in tableGridGroup
     const gridVerts: number[] = [];
@@ -856,9 +862,9 @@ export class Viewport3D {
           pos.setZ(vIdx, z);
           const cutDepth = Math.max(0, stock.heightZ - h);
           if (cutDepth < 0.02) {
-            colors[vIdx * 3] = 0.68;
-            colors[vIdx * 3 + 1] = 0.53;
-            colors[vIdx * 3 + 2] = 0.35;
+            colors[vIdx * 3] = STOCK_UNCUT_RGB[0];
+            colors[vIdx * 3 + 1] = STOCK_UNCUT_RGB[1];
+            colors[vIdx * 3 + 2] = STOCK_UNCUT_RGB[2];
           } else {
             const t = Math.min(1, cutDepth / Math.max(1, stock.heightZ * 0.6));
             colors[vIdx * 3] = 0.42 - t * 0.2;

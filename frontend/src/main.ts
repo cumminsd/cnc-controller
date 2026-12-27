@@ -1085,6 +1085,25 @@ app.innerHTML = `
       </div>
     </div>
   </div>
+  <div id="unsaved-close-modal" class="modal-backdrop">
+    <div class="modal-card" style="width:min(460px,100%);">
+      <div class="modal-header">
+        <strong>Unsaved Projects</strong>
+        <button id="unsaved-close-x" class="btn btn-icon">✕</button>
+      </div>
+      <div class="modal-body" style="min-height:auto;">
+        <div style="font-size:13px; color:var(--text-secondary);">
+          The following project(s) have unsaved changes:
+        </div>
+        <ul id="unsaved-close-list" style="margin:0; padding-left:18px; font-size:13px; color:var(--text-primary); display:flex; flex-direction:column; gap:4px;"></ul>
+        <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:6px;">
+          <button id="btn-close-cancel" class="btn">Cancel</button>
+          <button id="btn-close-discard" class="btn btn-stop">Close Without Saving</button>
+          <button id="btn-close-save-all" class="btn btn-primary">Save All &amp; Close</button>
+        </div>
+      </div>
+    </div>
+  </div>
   <div id="busy-overlay" class="busy-overlay" role="status" aria-live="assertive">
     <div class="busy-card">
       <div class="busy-spinner"></div>
@@ -1280,13 +1299,18 @@ function notify(msg: string, kind: ToastKind = 'info'): void {
 
   const closeBtn = document.createElement('button');
   closeBtn.className = 'toast-close';
-  closeBtn.textContent = 'OK';
-  closeBtn.title = 'Acknowledge and dismiss';
+  const requiresAck = kind === 'error' || kind === 'warn';
+  closeBtn.textContent = requiresAck ? 'OK' : '×';
+  closeBtn.title = requiresAck ? 'Acknowledge and dismiss' : 'Dismiss';
   const dismiss = () => toast.remove();
   closeBtn.addEventListener('click', dismiss);
 
   toast.append(icon, text, closeBtn);
   container.appendChild(toast);
+
+  if (!requiresAck) {
+    setTimeout(dismiss, 4000);
+  }
 
   while (container.children.length > 8) {
     container.firstElementChild?.remove();
@@ -1811,7 +1835,6 @@ function renderRunQueue(): void {
       renderRunQueue();
       runInUse = true;
       await loadRunGCode(q.gcode);
-      notify(`Loaded "${q.name}" into Machine Control`, 'success');
     });
 
     const delBtn = document.createElement('button');
@@ -1841,7 +1864,6 @@ async function pushToRun(gcode: string, jobName?: string): Promise<void> {
     runInUse = true;
     await loadRunGCode(gcode);
     setMode('run');
-    notify(`Loaded "${name}" into Machine Control`, 'success');
     return;
   }
   runQueue.push({ id: `q-${Math.random().toString(36).slice(2, 8)}`, name, gcode });
@@ -2054,7 +2076,6 @@ document.getElementById('btn-clear-run')!.addEventListener('click', async () => 
     renderRunQueue();
     runInUse = true;
     await loadRunGCode(next.gcode);
-    notify(`Loaded "${next.name}" into Machine Control`, 'success');
     return;
   }
   updateControlStates();
@@ -2519,6 +2540,10 @@ function connectWS(): void {
     }
     if (data.type === 'heightmap_progress') {
       document.getElementById('hm-status')!.textContent = `Scanning surface: ${data.done}/${data.total} points…`;
+      return;
+    }
+    if (data.type === 'confirm_close') {
+      openUnsavedCloseModal();
       return;
     }
     if (data.message) {
@@ -3533,7 +3558,8 @@ async function loadDesignPayload(
     setDesignFileKind('none');
     return;
   }
-  currentSourcePath = sourcePath;
+  await withBusy(`Loading ${fileName}…`, async () => {
+    currentSourcePath = sourcePath;
   document.getElementById('design-file-label')!.textContent = fileName;
   const lower = fileName.toLowerCase();
   designViewport.clear();
@@ -3609,6 +3635,7 @@ async function loadDesignPayload(
 
   setDesignFileKind('none');
   log(`Unsupported design file type: ${fileName}`);
+  });
 }
 
 const designFileInput = document.getElementById('design-file') as HTMLInputElement;
@@ -4648,6 +4675,18 @@ function saveActiveProjectFromUI(): void {
   p.simGCode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
 }
 
+let lastSyncedDirty: boolean | null = null;
+function syncDirtyStateToServer(): void {
+  const anyDirty = projects.some((p) => p.dirty);
+  if (anyDirty === lastSyncedDirty) return;
+  lastSyncedDirty = anyDirty;
+  void fetch('/api/projects/dirty', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dirty: anyDirty }),
+  }).catch(() => {});
+}
+
 function renderProjectTabs(): void {
   const bar = document.getElementById('proj-tabs')!;
   bar.innerHTML = '';
@@ -4682,6 +4721,7 @@ function renderProjectTabs(): void {
     }
     bar.appendChild(tab);
   }
+  syncDirtyStateToServer();
   updateControlStates();
 }
 
@@ -4849,7 +4889,6 @@ async function discardActiveProjectChanges(): Promise<void> {
     projects[idx] = fresh;
     activeProjectId = '';
     activateProject(fresh.id, true);
-    notify(`Discarded changes to "${p.name}"`, 'info');
     return;
   }
 
@@ -4861,7 +4900,6 @@ async function discardActiveProjectChanges(): Promise<void> {
       projects[idx] = reloaded;
       activeProjectId = '';
       await applyOpenedProjectToTab(reloaded);
-      notify(`Reverted "${reloaded.name}" to saved file`, 'info');
     }
   } catch (err) {
     log(`Discard changes error: ${(err as Error).message}`);
@@ -4913,9 +4951,10 @@ window.addEventListener('keydown', (ev) => {
   }
 });
 
-async function saveActiveProject(saveAs: boolean): Promise<void> {
-  saveActiveProjectFromUI();
-  const p = activeProject();
+async function saveProject(p: ProjectWorkspace, saveAs: boolean): Promise<boolean> {
+  if (p.id === activeProjectId) {
+    saveActiveProjectFromUI();
+  }
   const payload = {
     schemaVersion: 1,
     id: p.id,
@@ -4937,20 +4976,64 @@ async function saveActiveProject(saveAs: boolean): Promise<void> {
       downloadFallback(`${slug}.cncproj`, res.yaml || '');
       p.dirty = false;
       renderProjectTabs();
-      notify(`Downloaded ${slug}.cncproj (YAML)`, 'success');
-      return;
+      return true;
     }
     if (!res.canceled && res.project) {
       p.filePath = res.path || res.project.filePath || p.filePath;
-      const base = p.filePath.split(/[\\/]/).pop() || p.filePath;
       p.dirty = false;
       renderProjectTabs();
-      notify(`Saved "${p.name}" to ${base}`, 'success');
+      return true;
     }
+    return false;
   } catch (err) {
     log(`Save project error: ${(err as Error).message}`);
+    return false;
   }
 }
+
+async function saveActiveProject(saveAs: boolean): Promise<void> {
+  await saveProject(activeProject(), saveAs);
+}
+
+const unsavedCloseModal = document.getElementById('unsaved-close-modal')!;
+function openUnsavedCloseModal(): void {
+  const dirty = projects.filter((p) => p.dirty);
+  if (dirty.length === 0) {
+    void postJSON('/api/app/confirm-close', {});
+    return;
+  }
+  const listEl = document.getElementById('unsaved-close-list')!;
+  listEl.innerHTML = dirty.map((p) => `<li>${escapeHTML(p.name)}</li>`).join('');
+  unsavedCloseModal.classList.add('open');
+}
+
+['unsaved-close-x', 'btn-close-cancel'].forEach((id) =>
+  document.getElementById(id)!.addEventListener('click', () => unsavedCloseModal.classList.remove('open'))
+);
+
+document.getElementById('btn-close-discard')!.addEventListener('click', async () => {
+  unsavedCloseModal.classList.remove('open');
+  for (const p of projects) p.dirty = false;
+  lastSyncedDirty = false;
+  await postJSON('/api/app/confirm-close', {});
+});
+
+document.getElementById('btn-close-save-all')!.addEventListener('click', async () => {
+  const dirty = projects.filter((p) => p.dirty);
+  for (const p of dirty) {
+    const ok = await saveProject(p, false);
+    if (!ok) return;
+  }
+  unsavedCloseModal.classList.remove('open');
+  await postJSON('/api/app/confirm-close', {});
+});
+
+window.addEventListener('beforeunload', (ev) => {
+  if (projects.some((p) => p.dirty)) {
+    ev.preventDefault();
+    ev.returnValue = '';
+  }
+});
 
 // Save/SaveAs handled via File menu & Ctrl+S
 
@@ -5027,7 +5110,7 @@ async function loadOpenedProject(proj: any): Promise<void> {
       projects.push(opened);
     }
     await applyOpenedProjectToTab(opened);
-    notify(`Opened project "${opened.name}"`, 'success');
+    log(`Opened project "${opened.name}"`);
   });
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/cumminsd/cnc-controller/internal/config"
@@ -227,10 +228,25 @@ func (s *Server) handleClearStats(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleDiagnosticsExport(w http.ResponseWriter, r *http.Request) {
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	s.wsMu.Lock()
+	wsCount := len(s.clients)
+	s.wsMu.Unlock()
+
 	bundle := map[string]any{
 		"exportedAt": time.Now().UTC(),
 		"version":    s.cfg.Version,
+		"goos":       runtime.GOOS,
+		"goarch":     runtime.GOARCH,
+		"uptimeSec":  int64(time.Since(s.startedAt).Seconds()),
+		"goroutines": runtime.NumGoroutine(),
+		"memAllocMB": ms.Alloc / (1024 * 1024),
+		"wsClients":  wsCount,
 		"connected":  s.activeController() != nil,
+	}
+	if s.logRing != nil {
+		bundle["recentLogs"] = s.logRing.Entries()
 	}
 	if ctrl := s.activeController(); ctrl != nil {
 		bundle["machineState"] = ctrl.State()

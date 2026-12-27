@@ -85,14 +85,14 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - **Done:** Split `internal/server/server.go` into 6 domain files (`server.go`, `ws.go`, `routes_machine.go`, `routes_cam.go`, `routes_stores.go`, `routes_files.go`) with scoped `heightMapMu` / `meshMu`; extracted `frontend/src/api.ts`.
 - **Remaining:** Further split `frontend/src/main.ts` into panel modules; move live-carving math in `frontend/src/viewer.ts` to Go-computed height-field deltas.
 
-### 13. **[OBS]** No Graceful Shutdown or Structured Logging (`slog`) & Silent Persistence Errors
+### 13. **[OBS]** ✅ Fixed — Graceful Shutdown, Structured Logging (`slog`), and Persistence Error Handling
 - **Where:** `cmd/cnc-controller/main.go`, `internal/server/server.go` (`ListenAndServe`, `handleStream` with `context.Background()`, `broadcastJSON`), `internal/stats/store.go:81-83` (ignores `json.Unmarshal` error).
 - **Why:** `systemctl stop` abruptly kills active serial/TCP connections and WebSockets; there are zero `slog` operational logs or HTTP panic-recovery middleware; corrupted `stats.json` silently resets stats.
 - **How to Fix:** Add `signal.NotifyContext` + `http.Server.Shutdown(ctx)`, inject `*slog.Logger` across backend packages, wrap `s.mux` with request-logging + panic-recovery middleware, and log/surface persistence errors.
 
-### 14. **[TESTING]** Zero Frontend Tests & Untested Safety-Critical Controller / Server Paths
-- **Where:** `frontend/` (0 tests across ~6,000 TS lines), `internal/controller/` (`52.6%` coverage: `DetectLimits`, `SafeGoToXYZero`, `CompleteToolChangeReZero`, `QuerySettings`, `WriteSetting`, `CornerTL/TR/BR`), `internal/server/` (`44.1%` coverage: `/ws`, `/api/updater/apply` 409 guard, `/api/machine/stream`).
-- **How to Fix:** Add Vitest + Playwright smoke tests (`headless` + `grbl-sim`), table-driven `fakeGrblTransport` tests for `limits.go`/`probe.go`/`controller.go`, and `httptest` + WebSocket tests in `internal/server/`.
+### 14. **[TESTING]** 🔄 Partially Fixed — Frontend Unit Tests & Safety-Critical Controller / Server Tests Added
+- **Done:** Added `node --test` TypeScript unit tests (`frontend/src/api.test.ts` wired into `task test`); added controller tests (`SafeGoToXYZero`, >128-byte line rejection, `ResumeToolChange` guard, `readLoop` EOF disconnect, `ProbeCorner` failure, `CompleteToolChangeReZero`), server project/diagnostics tests, `mesh3d` transform/KDTree tests + `BenchmarkBuildKDTree`, and deterministic polling in `grblsim/sim_test.go`.
+- **Remaining:** Add Playwright E2E smoke tests, `DetectLimits` unit tests, and `/ws` + `/api/updater/apply` HTTP tests.
 
 ---
 
@@ -106,7 +106,7 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - ✅ **Reduce G-code `Parse` / `ApplyBacklash` / `TileGCode` allocations & `<textarea>` DOM freezes:** Reuse scratch `word` slices in `parser.go`, stream `ApplyBacklash` with `bufio.Scanner`, cull segments by tile AABB (supporting arcs) in `TileGCode`, and avoid `.split('\n')` in `main.ts` + `.trim()` in `updateControlStates`.
 
 ### Security
-- **Enforce `StreamLines` mutual exclusion & pre-stream `CheckBounds`:** Prevent concurrent `handleStream` / `handleMDI` / `handleSDRun` interleaving on serial, run `gcode.CheckBounds` before physical streaming, reject `\r`/`\n` in `handleSDRun`, and reject `NaN`/`Inf` in `handleJog`.
+- ✅ **Enforce `StreamLines` mutual exclusion:** Added `streamCancel != nil` guard in `internal/controller/controller.go` so concurrent `StreamLines` calls are rejected cleanly. *(Remaining: pre-stream `CheckBounds`, `\r`/`\n` rejection in `handleSDRun`, `NaN`/`Inf` check in `handleJog`.)*
 - **Harden CGo boundary (`clipper2.go`, `shim.cpp`):** Check `malloc`/`calloc` for `nil`, wrap `extern "C"` bodies in `try/catch`, and guard `int64` coordinate scaling overflow.
 - **Harden OTA updates (`internal/updater/updater.go`):** Validate `https://` + GitHub hosts on download URLs, stream downloads to disk via `io.TeeReader` instead of 128 MB RAM buffering, and sign `checksums.txt`.
 - **Restrict `/api/machine/test-connection`:** Require auth and validate `host:port` targets.
@@ -118,11 +118,12 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - ✅ **Atomic file writes (`internal/config/settings.go`, `internal/project/project.go`):** Write to temp file + `os.Rename` to protect against Raspberry Pi power loss.
 - ✅ **DRY & Dead Code cleanup (`internal/server/`, `frontend/src/main.ts`, `recovery.go`):** Extracted `finalizeAndSimulate`, `requireController`, `decodeJSON`, and generic store handlers; removed dead `_ = machine.Axes{}` (`recovery.go:115`), custom `mathMax`, and redundant `typeof activeProject` guards; deduplicated wizard Simulate/Run handlers via `pushToolsGCode`. *(Remaining: reuse `stripComments`/`tokenizeWordsInto` in `ApplyBacklash` — already done in `postproc.go`!)*
 
-### Testing & Observability
-- **Test `internal/mesh3d` (`59.9%`):** Add tests for `NormalizeToWorkOrigin`, `Transformed`, malformed STL/OBJ errors, and >50-triangle `KDTree` recursion.
-- **Remove `time.Sleep` flakiness (`grblsim/sim_test.go`, `controller_test.go`):** Replace sleeps with deterministic polling/channels.
-- **Add complex-project benchmarks:** Benchmark `BuildKDTree` (10k+ tris), `GenerateDropCutter`, `clipper2.OffsetPaths`, and `gcode.Parse` (100k lines).
-- **Instrument heavy endpoints & polling errors (`server.go`, `controller.go`):** Log duration + input sizes (`durationMs`, `triangleCount`, `gcodeLines`) and status/ack/probe channel drops; enrich `/api/health`.
+### Testing & Observability (✅ Implemented)
+- ✅ **Test `internal/mesh3d`:** Added tests for `NormalizeToWorkOrigin`, `Transformed`, >50-triangle `KDTree` vs brute-force, and `BenchmarkBuildKDTree`.
+- ✅ **Remove `time.Sleep` flakiness (`grblsim/sim_test.go`):** Replaced fixed `150ms` sleep with bounded MPos polling.
+- ✅ **Instrument heavy endpoints, polling errors, `/api/health`, `/api/diagnostics/export`, and `SyslogIdentifier`:** Added structured `slog` logging, HTTP recovery + request-logging middleware, `LogRingHandler` (`recentLogs`), enriched `/api/health` (`machineConnected`, `machineStatus`, `wsClients`, `uptimeSec`), and `SyslogIdentifier=cnc-controller` in `cnc-controller-kiosk.service`.
+- ✅ **Bounded WebSocket broadcast channels (`internal/server/ws.go`):** Replaced synchronous per-client `conn.Write` loop with per-client `send` channels (`cap=32`) and dedicated writer goroutines.
+- ✅ **Named constants in `frontend/src/viewer.ts`:** Extracted `STOCK_UNCUT_RGB`, `GRID_LARGE_MM`, `GRID_MED_MM`.
 
 ---
 

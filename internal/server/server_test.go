@@ -54,12 +54,15 @@ func TestHealthAndPortsEndpoints(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/health status = %d, want %d", rec.Code, http.StatusOK)
 	}
-	var body map[string]string
+	var body map[string]any
 	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
 		t.Fatalf("decode health: %v", err)
 	}
 	if body["status"] != "ok" || body["version"] != "0.1.0-dev" {
 		t.Fatalf("unexpected health payload: %+v", body)
+	}
+	if _, ok := body["machineConnected"].(bool); !ok {
+		t.Fatalf("expected machineConnected bool in health payload: %+v", body)
 	}
 
 	reqPorts := httptest.NewRequest(http.MethodGet, "/api/ports", nil)
@@ -279,5 +282,30 @@ func TestFileDialogsAndLastDirMemory(t *testing.T) {
 	}
 	if seenOpenDir != jobDir {
 		t.Fatalf("expected remembered directory %q, got %q", jobDir, seenOpenDir)
+	}
+}
+
+func TestProjectsSaveAndOpenYAMLAndDiagnostics(t *testing.T) {
+	srv := newTestServer(t)
+
+	// Open project from YAML content
+	yamlPayload := `{"content":"schemaVersion: 1\nname: TestProj\nstock:\n  shape: rectangle\n  widthX: 150\n  depthY: 120\n  thicknessZ: 12\n  originXy: front-left\n  originZ: top\n"}`
+	recOpen := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recOpen, httptest.NewRequest(http.MethodPost, "/api/projects/open", bytes.NewBufferString(yamlPayload)))
+	if recOpen.Code != http.StatusOK {
+		t.Fatalf("POST /api/projects/open status=%d body=%s", recOpen.Code, recOpen.Body.String())
+	}
+	if !strings.Contains(recOpen.Body.String(), "TestProj") {
+		t.Fatalf("expected TestProj in open response: %s", recOpen.Body.String())
+	}
+
+	// Diagnostics export includes uptimeSec & goroutines
+	recDiag := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(recDiag, httptest.NewRequest(http.MethodGet, "/api/diagnostics/export", nil))
+	if recDiag.Code != http.StatusOK {
+		t.Fatalf("GET /api/diagnostics/export status=%d", recDiag.Code)
+	}
+	if !strings.Contains(recDiag.Body.String(), `"uptimeSec"`) || !strings.Contains(recDiag.Body.String(), `"goroutines"`) {
+		t.Fatalf("expected uptimeSec and goroutines in diagnostics: %s", recDiag.Body.String())
 	}
 }

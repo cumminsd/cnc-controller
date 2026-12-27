@@ -279,8 +279,7 @@ select option {
 .busy-overlay {
   position: fixed; inset: 0; z-index: 2500;
   display: none; align-items: center; justify-content: center;
-  background: rgba(11, 15, 20, 0.65);
-  backdrop-filter: blur(2px);
+  background: rgba(11, 15, 20, 0.72);
   cursor: wait;
 }
 .busy-overlay.open { display: flex; }

@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"log/slog"
 	"regexp"
 	"strconv"
 	"strings"
@@ -168,6 +169,7 @@ func (c *Controller) handleLine(line string) {
 		select {
 		case c.ackCh <- ackResult{}:
 		default:
+			slog.Warn("controller ackCh full, dropping ok")
 		}
 	case strings.HasPrefix(line, "error:"):
 		code, _ := strconv.Atoi(strings.TrimPrefix(line, "error:"))
@@ -177,6 +179,7 @@ func (c *Controller) handleLine(line string) {
 		select {
 		case c.ackCh <- ackResult{err: err}:
 		default:
+			slog.Warn("controller ackCh full, dropping error", "code", code)
 		}
 	case strings.HasPrefix(line, "ALARM:"):
 		code, _ := strconv.Atoi(strings.TrimPrefix(line, "ALARM:"))
@@ -190,38 +193,43 @@ func (c *Controller) handleLine(line string) {
 		select {
 		case c.ackCh <- ackResult{err: fmt.Errorf("ALARM:%d (%s)", code, msg)}:
 		default:
+			slog.Warn("controller ackCh full, dropping alarm", "code", code)
 		}
 	case strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">"):
-		if rep, err := ParseStatusReport(line); err == nil {
-			c.mu.Lock()
-			c.state.Status = rep.Status
-			if rep.HasWCO {
-				c.state.WCO = rep.WCO
-			}
-			if rep.HasMPos {
-				c.state.MPos = rep.MPos
-				c.state.WPos = machine.MachineToWork(rep.MPos, c.state.WCO)
-			} else if rep.HasWPos {
-				c.state.WPos = rep.WPos
-				c.state.MPos = machine.WorkToMachine(rep.WPos, c.state.WCO)
-			}
-			c.state.FeedRate = rep.FeedRate
-			c.state.SpindleRPM = rep.SpindleRPM
-			c.state.Pins = rep.Pins
-			if rep.HasOv {
-				c.state.FeedOv = rep.FeedOv
-				c.state.RapidOv = rep.RapidOv
-				c.state.SpindleOv = rep.SpindleOv
-			}
-			st := c.state
-			c.mu.Unlock()
-			c.emit(Event{Type: EventStatus, State: st})
+		rep, err := ParseStatusReport(line)
+		if err != nil {
+			slog.Debug("malformed grbl status report", "line", line, "err", err)
+			return
 		}
+		c.mu.Lock()
+		c.state.Status = rep.Status
+		if rep.HasWCO {
+			c.state.WCO = rep.WCO
+		}
+		if rep.HasMPos {
+			c.state.MPos = rep.MPos
+			c.state.WPos = machine.MachineToWork(rep.MPos, c.state.WCO)
+		} else if rep.HasWPos {
+			c.state.WPos = rep.WPos
+			c.state.MPos = machine.WorkToMachine(rep.WPos, c.state.WCO)
+		}
+		c.state.FeedRate = rep.FeedRate
+		c.state.SpindleRPM = rep.SpindleRPM
+		c.state.Pins = rep.Pins
+		if rep.HasOv {
+			c.state.FeedOv = rep.FeedOv
+			c.state.RapidOv = rep.RapidOv
+			c.state.SpindleOv = rep.SpindleOv
+		}
+		st := c.state
+		c.mu.Unlock()
+		c.emit(Event{Type: EventStatus, State: st})
 	default:
 		if pos, okProbe, isPrb := ParseProbe(line); isPrb {
 			select {
 			case c.probeCh <- probeResult{pos: pos, success: okProbe}:
 			default:
+				slog.Warn("controller probeCh full, dropping probe result")
 			}
 		}
 		if id, val, ok := ParseSetting(line); ok {
@@ -349,12 +357,18 @@ func (c *Controller) StreamLines(ctx context.Context, sessionID string, lines []
 
 	streamCtx, cancel := context.WithCancel(ctx)
 	c.mu.Lock()
+	if c.streamCancel != nil && !c.waitingM6 {
+		c.mu.Unlock()
+		cancel()
+		return fmt.Errorf("a stream is already active")
+	}
+	prevCancel := c.streamCancel
 	c.streamCancel = cancel
 	c.mu.Unlock()
 	defer func() {
 		cancel()
 		c.mu.Lock()
-		c.streamCancel = nil
+		c.streamCancel = prevCancel
 		c.mu.Unlock()
 	}()
 

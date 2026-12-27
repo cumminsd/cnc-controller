@@ -239,3 +239,22 @@ func (s *Server) handleProjectOpen(w http.ResponseWriter, r *http.Request) {
 		"project":   proj,
 	})
 }
+
+func (s *Server) handleProjectDirty(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Dirty bool `json:"dirty"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	s.dirtyProjects.Store(req.Dirty)
+	writeJSON(w, http.StatusOK, map[string]any{"dirty": req.Dirty})
+}
+
+func (s *Server) handleAppConfirmClose(w http.ResponseWriter, _ *http.Request) {
+	s.dirtyProjects.Store(false)
+	writeJSON(w, http.StatusOK, map[string]any{"closing": true})
+	if s.cfg.QuitApp != nil {
+		go s.cfg.QuitApp()
+	}
+}

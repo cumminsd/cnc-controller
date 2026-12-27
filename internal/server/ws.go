@@ -11,35 +11,74 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/stats"
 )
 
+type wsClient struct {
+	conn *websocket.Conn
+	send chan []byte
+}
+
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
 	if err != nil {
+		s.logger.Debug("websocket accept failed", "err", err)
 		return
 	}
+	client := &wsClient{
+		conn: conn,
+		send: make(chan []byte, 32),
+	}
 	s.wsMu.Lock()
-	s.clients[conn] = struct{}{}
+	s.clients[client] = struct{}{}
 	s.wsMu.Unlock()
 
+	ctx, cancel := context.WithCancel(r.Context())
 	defer func() {
+		cancel()
 		s.wsMu.Lock()
-		delete(s.clients, conn)
+		delete(s.clients, client)
 		s.wsMu.Unlock()
+		close(client.send)
 		_ = conn.CloseNow()
 	}()
 
+	// Dedicated writer goroutine isolates slow clients from blocking broadcasts.
+	go func() {
+		for payload := range client.send {
+			wctx, wcancel := context.WithTimeout(ctx, 2*time.Second)
+			err := conn.Write(wctx, websocket.MessageText, payload)
+			wcancel()
+			if err != nil {
+				return
+			}
+		}
+	}()
+
 	for {
-		if _, _, err := conn.Read(r.Context()); err != nil {
+		if _, _, err := conn.Read(ctx); err != nil {
 			return
 		}
 	}
 }
 
+func (s *Server) closeAllWS() {
+	s.wsMu.Lock()
+	conns := make([]*wsClient, 0, len(s.clients))
+	for c := range s.clients {
+		conns = append(conns, c)
+	}
+	s.wsMu.Unlock()
+	for _, c := range conns {
+		_ = c.conn.Close(websocket.StatusGoingAway, "server shutting down")
+	}
+}
+
 func (s *Server) broadcastEvent(ev controller.Event) {
 	if s.cfg.Stats != nil && ev.Type == controller.EventAlarm {
-		_ = s.cfg.Stats.RecordAlarm(stats.AlarmEntry{
+		if err := s.cfg.Stats.RecordAlarm(stats.AlarmEntry{
 			Code:    ev.Code,
 			Message: ev.Message,
-		})
+		}); err != nil {
+			s.logger.Warn("record alarm failed", "err", err)
+		}
 	}
 	s.broadcastJSON(ev)
 }
@@ -47,18 +86,16 @@ func (s *Server) broadcastEvent(ev controller.Event) {
 func (s *Server) broadcastJSON(v any) {
 	payload, err := json.Marshal(v)
 	if err != nil {
+		s.logger.Warn("marshal broadcast failed", "err", err)
 		return
 	}
 	s.wsMu.Lock()
-	conns := make([]*websocket.Conn, 0, len(s.clients))
 	for c := range s.clients {
-		conns = append(conns, c)
+		select {
+		case c.send <- payload:
+		default:
+			// Drop frame for stalled client rather than blocking DRO updates.
+		}
 	}
 	s.wsMu.Unlock()
-
-	for _, c := range conns {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		_ = c.Write(ctx, websocket.MessageText, payload)
-		cancel()
-	}
 }

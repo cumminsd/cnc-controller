@@ -4,6 +4,7 @@ After=network.target
 
 [Service]
 Type=simple
+SyslogIdentifier=cnc-controller
 ExecStart=/usr/local/bin/cnc-controller -headless -addr 0.0.0.0:8080
 Restart=on-failure
 RestartSec=3

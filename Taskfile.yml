@@ -45,9 +45,10 @@ tasks:
       - ./bin/grbl-sim {{.CLI_ARGS}}
 
   test:
-    desc: Run the full test suite (frontend typecheck/build, go vet, and race tests)
+    desc: Run the full test suite (frontend tests, frontend typecheck/build, go vet, and race tests)
     deps: [frontend:build]
     cmds:
+      - npm --prefix frontend test
       - go vet ./...
       - go test -race -ldflags "{{.LDFLAGS}}" ./...
 

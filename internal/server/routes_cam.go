@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/cumminsd/cnc-controller/internal/cam"
 	"github.com/cumminsd/cnc-controller/internal/cam3d"
@@ -68,6 +69,7 @@ func (s *Server) finalizeAndSimulate(
 	defaultTool sim.ToolProfile,
 	toolsByNum map[int]sim.ToolProfile,
 ) {
+	started := time.Now()
 	nc = gcode.FormatHeader(s.cfg.Version, sourcePath) + nc
 	prog, err := gcode.Parse(strings.NewReader(nc))
 	if err != nil {
@@ -79,6 +81,12 @@ func (s *Server) finalizeAndSimulate(
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.logger.Info("cam toolpath simulated",
+		"source", sourcePath,
+		"segments", len(prog.Segments),
+		"resolutionMm", stock.ResolutionMM,
+		"durationMs", time.Since(started).Milliseconds(),
+	)
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gcode":      nc,
 		"simulation": compactSimPayload(simRes),
@@ -309,6 +317,7 @@ func (s *Server) handleMeshImport(w http.ResponseWriter, r *http.Request) {
 	s.meshMu.Lock()
 	s.loadedMesh = m
 	s.meshMu.Unlock()
+	s.logger.Info("3d mesh imported", "fileName", fileName, "triangles", len(m.Triangles))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"triangleCount": len(m.Triangles),
 		"min":           m.Min,

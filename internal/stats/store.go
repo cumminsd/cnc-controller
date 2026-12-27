@@ -2,6 +2,7 @@ package stats
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -75,7 +76,11 @@ func NewFileStore(path string) (*FileStore, error) {
 	fs := &FileStore{path: path}
 	raw, err := os.ReadFile(path)
 	if err == nil {
-		_ = json.Unmarshal(raw, &fs.data)
+		if uErr := json.Unmarshal(raw, &fs.data); uErr != nil {
+			return nil, fmt.Errorf("parse stats %s: %w", path, uErr)
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
 	}
 	if len(fs.data.Maintenance) == 0 {
 		fs.data.Maintenance = defaultMaintenance()

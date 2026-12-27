@@ -248,3 +248,67 @@ func TestStreamHaltsOnAlarmAndSoftReset(t *testing.T) {
 	}
 	_ = bufio.NewReader
 }
+
+func TestSafeGoToXYZeroRetractsZFirst(t *testing.T) {
+	fake := newFakeGrbl()
+	defer fake.Close()
+
+	ctrl := controller.New(fake)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = ctrl.AcquireLock("s1")
+	ctrl.Start(ctx)
+
+	if err := ctrl.SafeGoToXYZero(ctx, "s1", 12.5); err != nil {
+		t.Fatalf("SafeGoToXYZero: %v", err)
+	}
+	fake.mu.Lock()
+	cmds := append([]string(nil), fake.sentCommands...)
+	fake.mu.Unlock()
+	if len(cmds) < 2 || !strings.Contains(cmds[0], "G0 Z12.500") || !strings.Contains(cmds[1], "G0 X0 Y0") {
+		t.Fatalf("expected Z retract before XY rapid, got: %v", cmds)
+	}
+}
+
+func TestStreamLinesRejectsOver128ByteLineAndNotWaitingM6(t *testing.T) {
+	fake := newFakeGrbl()
+	defer fake.Close()
+	ctrl := controller.New(fake)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_ = ctrl.AcquireLock("s1")
+	ctrl.Start(ctx)
+
+	longLine := "G1 X1 " + strings.Repeat("Y1 ", 50)
+	if err := ctrl.StreamLines(ctx, "s1", []string{longLine}); err == nil {
+		t.Fatal("expected error for >128-byte line")
+	}
+	if err := ctrl.ResumeToolChange("s1"); err == nil {
+		t.Fatal("expected error when ResumeToolChange called while not waiting")
+	}
+}
+
+func TestReadLoopDisconnectEmitsDisconnected(t *testing.T) {
+	fake := newFakeGrbl()
+	ctrl := controller.New(fake)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	discCh := make(chan struct{}, 1)
+	ctrl.OnEvent(func(ev controller.Event) {
+		if ev.Type == controller.EventStatus && ev.State.Status == machine.StatusDisconnected {
+			select {
+			case discCh <- struct{}{}:
+			default:
+			}
+		}
+	})
+	ctrl.Start(ctx)
+	_ = fake.Close()
+
+	select {
+	case <-discCh:
+	case <-time.After(1 * time.Second):
+		t.Fatal("expected StatusDisconnected event after transport close")
+	}
+}

@@ -46,15 +46,20 @@ func TestVirtualGrblMotionHoldResetAndProbe(t *testing.T) {
 	}
 	ctrl.Start(ctx)
 
-	// Run a short move and verify MPos updates via ? polling.
+	// Run a short move and poll MPos until the simulator reaches (10, 5, 0).
 	if err := ctrl.StreamLines(ctx, "test", []string{"G21 G90", "G1 X10 Y5 F6000"}); err != nil {
 		t.Fatalf("StreamLines: %v", err)
 	}
-	time.Sleep(150 * time.Millisecond)
-	_ = ctrl.SendRealtime("test", controller.CmdStatusReport)
-	time.Sleep(30 * time.Millisecond)
-
-	st := ctrl.State()
+	deadline := time.Now().Add(2 * time.Second)
+	var st machine.State
+	for time.Now().Before(deadline) {
+		_ = ctrl.SendRealtime("test", controller.CmdStatusReport)
+		st = ctrl.State()
+		if st.MPos.X >= 9.9 && st.MPos.Y >= 4.9 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 	if st.MPos.X < 9.9 || st.MPos.Y < 4.9 {
 		t.Fatalf("expected MPos near (10, 5, 0), got %+v", st.MPos)
 	}

@@ -120,6 +120,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 				return
 			case <-ticker.C:
 				if err := ctrl.SendRealtime("", controller.CmdStatusReport); err != nil {
+					s.logger.Warn("status polling stopped", "err", err)
 					_ = tr.Close()
 					return
 				}
@@ -132,6 +133,7 @@ func (s *Server) handleConnect(w http.ResponseWriter, r *http.Request) {
 	s.cancel = cancel
 	s.activeSessionID = req.SessionID
 	s.mu.Unlock()
+	s.logger.Info("machine connected", "kind", req.Kind, "target", req.Target, "sessionId", req.SessionID)
 
 	if s.cfg.Settings != nil {
 		baud := req.BaudRate
@@ -161,7 +163,9 @@ func (s *Server) handleDisconnect(w http.ResponseWriter, _ *http.Request) {
 	s.ctrl = nil
 	s.transport = nil
 	s.cancel = nil
+	s.activeSessionID = ""
 	s.mu.Unlock()
+	s.logger.Info("machine disconnected")
 	if s.cfg.Settings != nil {
 		if prev := s.cfg.Settings.Get().LastConnection; prev != nil {
 			prevCopy := *prev
@@ -343,26 +347,38 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "sessionId and lines are required")
 		return
 	}
+	fname := req.FileName
+	if fname == "" {
+		fname = "stream-job.nc"
+	}
+	s.logger.Info("streaming job started", "fileName", fname, "lines", len(req.Lines), "sessionId", req.SessionID)
 	go func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				s.logger.Error("stream goroutine panic", "fileName", fname, "panic", rec)
+				s.broadcastEvent(controller.Event{Type: controller.EventError, Message: fmt.Sprintf("stream panic: %v", rec)})
+			}
+		}()
 		started := time.Now()
-		err := ctrl.StreamLines(context.Background(), req.SessionID, req.Lines)
+		err := ctrl.StreamLines(s.lifecycleCtx, req.SessionID, req.Lines)
 		dur := time.Since(started).Seconds()
 		status := "completed"
 		if err != nil {
 			status = "aborted"
+			s.logger.Warn("streaming job aborted", "fileName", fname, "durationSec", dur, "err", err)
 			s.broadcastEvent(controller.Event{Type: controller.EventError, Message: err.Error()})
+		} else {
+			s.logger.Info("streaming job completed", "fileName", fname, "lines", len(req.Lines), "durationSec", dur)
 		}
 		if s.cfg.Stats != nil {
-			fname := req.FileName
-			if fname == "" {
-				fname = "stream-job.nc"
-			}
-			_ = s.cfg.Stats.RecordJob(stats.JobEntry{
+			if recErr := s.cfg.Stats.RecordJob(stats.JobEntry{
 				FileName:    fname,
 				Lines:       len(req.Lines),
 				DurationSec: dur,
 				Status:      status,
-			})
+			}); recErr != nil {
+				s.logger.Warn("record job stats failed", "err", recErr)
+			}
 		}
 	}()
 	writeJSON(w, http.StatusAccepted, map[string]any{"started": true})
