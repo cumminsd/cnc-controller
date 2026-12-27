@@ -1,5 +1,15 @@
 import './style.css';
 import { Viewport3D, SimResult } from './viewer';
+import {
+  escapeHTML,
+  countLines,
+  formatDuration,
+  valNum,
+  setVal,
+  setDisabled,
+  withBusy,
+  postJSON,
+} from './api';
 
 const sessionId = `ui-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -1102,18 +1112,13 @@ let runTotalLines = 0;
 let runStreamedLines = 0;
 let getActiveProjectDirty = (): boolean => false;
 
-function setDisabled(id: string, disabled: boolean): void {
-  const el = document.getElementById(id) as HTMLButtonElement | HTMLInputElement | HTMLSelectElement | null;
-  if (el) el.disabled = disabled;
-}
-
 function updateControlStates(): void {
   const designGcode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value.length > 0;
   const simGcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value.length > 0;
   const runGcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.length > 0;
 
   // Design / CAM
-  const kind = typeof activeProject === 'function' ? activeProject()?.sourceKind ?? 'none' : 'none';
+  const kind = activeProject()?.sourceKind ?? 'none';
   const checkedLayers = document.querySelectorAll('.cam-layer-chk:checked').length;
   const canGenerate =
     (kind === 'vector' && importedShapes.length > 0 && checkedLayers > 0) ||
@@ -1288,41 +1293,6 @@ function notify(msg: string, kind: ToastKind = 'info'): void {
   }
 }
 
-let busyDepth = 0;
-async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
-  const overlay = document.getElementById('busy-overlay');
-  const msgEl = document.getElementById('busy-message');
-  busyDepth++;
-  if (msgEl) msgEl.textContent = label;
-  overlay?.classList.add('open');
-  if (busyDepth === 1) {
-    // Allow the browser to paint the busy overlay before heavy sync/async work starts.
-    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
-  }
-  try {
-    return await fn();
-  } finally {
-    busyDepth = Math.max(0, busyDepth - 1);
-    if (busyDepth === 0) {
-      overlay?.classList.remove('open');
-    }
-  }
-}
-
-const busyEndpointLabels: Record<string, string> = {
-  '/api/cam/import': 'Importing vector design…',
-  '/api/cam/generate': 'Generating toolpath…',
-  '/api/cam/raster': 'Generating raster relief…',
-  '/api/cam/mesh-import': 'Importing 3D mesh…',
-  '/api/cam/mesh-generate': 'Generating 3D mesh toolpath…',
-  '/api/cam/rotary-surfacing': 'Generating G93 rotary surfacing…',
-  '/api/gcode/parse': 'Simulating toolpath…',
-  '/api/gcode/tile': 'Splitting G-code into tiles…',
-  '/api/gcode/backlash': 'Applying backlash compensation…',
-  '/api/heightmap/probe': 'Scanning surface height-map…',
-  '/api/heightmap/apply': 'Applying height-map Z-compensation…',
-};
-
 function log(msg: string): void {
   consoleEl.textContent += `${msg}\n`;
   consoleEl.scrollTop = consoleEl.scrollHeight;
@@ -1342,21 +1312,6 @@ function log(msg: string): void {
   } else if (trimmed.startsWith('⚠') || low.includes('warning')) {
     notify(trimmed.replace(/^⚠\s*/, ''), 'warn');
   }
-}
-
-async function postJSON(url: string, body: unknown, busyLabel?: string): Promise<any> {
-  const label = busyLabel ?? busyEndpointLabels[url];
-  const run = async () => {
-    const res = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || res.statusText);
-    return data;
-  };
-  return label ? withBusy(label, run) : run();
 }
 
 let lastGouges = 0;
@@ -1379,27 +1334,6 @@ document.getElementById('run-gcode')!.addEventListener('input', () => {
 });
 
 document.getElementById('cam-layers')!.addEventListener('change', updateControlStates);
-
-function formatDuration(sec: number): string {
-  if (!Number.isFinite(sec) || sec <= 0) return '0.0s';
-  if (sec < 60) return `${sec.toFixed(1)}s`;
-  const total = Math.round(sec);
-  const h = Math.floor(total / 3600);
-  const m = Math.floor((total % 3600) / 60);
-  const s = total % 60;
-  const pad = (n: number) => String(n).padStart(2, '0');
-  if (h > 0) return `${h}h ${pad(m)}m ${pad(s)}s`;
-  return `${m}m ${pad(s)}s`;
-}
-
-function countLines(s: string): number {
-  if (!s) return 0;
-  let n = 1;
-  for (let i = 0; i < s.length; i++) {
-    if (s.charCodeAt(i) === 10) n++;
-  }
-  return n;
-}
 
 function getSimSpeedPct(): number {
   return parseFloat((document.getElementById('sim-speed') as HTMLSelectElement).value) || 100;
@@ -1477,7 +1411,7 @@ document.getElementById('btn-sim-ff')!.addEventListener('click', () => {
 });
 
 function getActiveStock(): { widthX: number; depthY: number; heightZ: number; resolutionMm: number } {
-  const st = typeof activeProject === 'function' ? activeProject()?.stock : undefined;
+  const st = activeProject()?.stock;
   const widthX = Math.max(10, st?.widthX ?? 200);
   const depthY = Math.max(10, st?.depthY ?? 200);
   const heightZ = Math.max(1, st?.thicknessZ ?? 15);
@@ -1490,7 +1424,7 @@ function getActiveStock(): { widthX: number; depthY: number; heightZ: number; re
 }
 
 function getActiveSimTool(): { type: string; diameterMm: number; angleDeg?: number; fluteLengthMm?: number } {
-  const kind = typeof activeProject === 'function' ? activeProject()?.sourceKind : 'vector';
+  const kind = activeProject()?.sourceKind ?? 'vector';
   if (kind === 'mesh') {
     const cType = (document.getElementById('mesh-cutter-type') as HTMLSelectElement | null)?.value || 'spherical';
     const r = valNum('mesh-radius', 3);
@@ -2095,7 +2029,9 @@ document.getElementById('btn-load-gcode-sim')!.addEventListener('click', async (
 simGcodeFileInput.addEventListener('change', async () => {
   const file = simGcodeFileInput.files?.[0];
   if (!file) return;
-  await handleLoadedSimGCode(file.name, await file.text());
+  await withBusy(`Loading ${file.name}…`, async () => {
+    await handleLoadedSimGCode(file.name, await file.text());
+  });
   simGcodeFileInput.value = '';
 });
 
@@ -2144,7 +2080,9 @@ document.getElementById('btn-load-gcode-run')!.addEventListener('click', async (
 runGcodeFileInput.addEventListener('change', async () => {
   const file = runGcodeFileInput.files?.[0];
   if (!file) return;
-  await handleLoadedRunGCode(file.name, await file.text());
+  await withBusy(`Loading ${file.name}…`, async () => {
+    await handleLoadedRunGCode(file.name, await file.text());
+  });
   runGcodeFileInput.value = '';
 });
 
@@ -2376,7 +2314,7 @@ function renderMacros(): void {
   const listEl = document.getElementById('macro-list')!;
   listEl.innerHTML = loadedMacros
     .map(
-      (m) => `<button class="btn macro-run-btn" data-id="${m.id}" title="Click to run · Right-click to edit">${m.name}</button>`
+      (m) => `<button class="btn macro-run-btn" data-id="${escapeHTML(m.id)}" title="Click to run · Right-click to edit">${escapeHTML(m.name)}</button>`
     )
     .join('');
 
@@ -2673,15 +2611,6 @@ let loadedGrblSettings: GrblSettingRow[] = [];
 let editingMachineId = '';
 let editingToolId = '';
 
-function valNum(id: string, fallback = 0): number {
-  const v = parseFloat((document.getElementById(id) as HTMLInputElement).value);
-  return Number.isFinite(v) ? v : fallback;
-}
-
-function setVal(id: string, val: string | number): void {
-  (document.getElementById(id) as HTMLInputElement | HTMLSelectElement).value = String(val);
-}
-
 function applyProfile(p: MachineProfile): void {
   activeProfile = p;
   const summary = document.getElementById('run-conn-summary');
@@ -2741,7 +2670,7 @@ async function syncMachineConnFields(isKindSwitch: boolean): Promise<void> {
     const nextVal = isKindSwitch && looksLikeTcp ? (ports[0] || '/dev/ttyUSB0') : (cur || ports[0] || '/dev/ttyUSB0');
     targetInput.value = nextVal;
 
-    const opts = ports.map((p) => `<option value="${p}">${p}</option>`);
+    const opts = ports.map((p) => `<option value="${escapeHTML(p)}">${escapeHTML(p)}</option>`);
     opts.push('<option value="__custom__">Custom path…</option>');
     serialSel.innerHTML = opts.join('');
 
@@ -2823,12 +2752,12 @@ function renderMachineList(): void {
       const spanY = (p.limits?.max?.y ?? 0) - (p.limits?.min?.y ?? 0);
       const spanZ = (p.limits?.max?.z ?? 0) - (p.limits?.min?.z ?? 0);
       const sub = `${p.connectionKind.toUpperCase()} (${p.target}) · ${spanX}×${spanY}×${spanZ}mm · ${p.axesCount}A`;
-      return `<div class="cfg-item cfg-m-row" data-id="${p.id}" title="Double-click to edit">
+      return `<div class="cfg-item cfg-m-row" data-id="${escapeHTML(p.id)}" title="Double-click to edit">
         <div class="cfg-item-info">
-          <div class="cfg-item-title">${p.name}</div>
-          <div class="cfg-item-sub">${sub}</div>
+          <div class="cfg-item-title">${escapeHTML(p.name)}</div>
+          <div class="cfg-item-sub">${escapeHTML(sub)}</div>
         </div>
-        <button class="btn btn-icon cfg-m-edit" data-id="${p.id}" title="Edit Machine">✎</button>
+        <button class="btn btn-icon cfg-m-edit" data-id="${escapeHTML(p.id)}" title="Edit Machine">✎</button>
       </div>`;
     })
     .join('');
@@ -2849,7 +2778,7 @@ function renderMachineList(): void {
 }
 
 function renderProfileSelects(selectId?: string): void {
-  const opts = loadedProfiles.map((p) => `<option value="${p.id}">${p.name}</option>`).join('');
+  const opts = loadedProfiles.map((p) => `<option value="${escapeHTML(p.id)}">${escapeHTML(p.name)}</option>`).join('');
   profileSelect.innerHTML = opts;
   const targetId = selectId && loadedProfiles.some((p) => p.id === selectId)
     ? selectId
@@ -2937,8 +2866,8 @@ function renderGrblTable(): void {
     .map(
       (s) => `<tr>
         <td><strong>$${s.id}</strong></td>
-        <td>${s.name}</td>
-        <td style="color:var(--text-muted);">${s.unit || ''}</td>
+        <td>${escapeHTML(s.name)}</td>
+        <td style="color:var(--text-muted);">${escapeHTML(s.unit || '')}</td>
         <td><input type="number" step="any" class="grbl-val-input" data-id="${s.id}" data-orig="${s.value}" value="${s.value}" /></td>
       </tr>`
     )
@@ -3208,12 +3137,12 @@ function renderToolList(): void {
   cfgToolList.innerHTML = filtered
     .map((t) => {
       const sub = `${t.type.toUpperCase()} · Ø${t.diameterMm}mm · Stepdown ${t.stepdownMm}mm · ${t.feedMmPerMin} mm/min`;
-      return `<div class="cfg-item cfg-t-row" data-id="${t.id}" title="Double-click to edit">
+      return `<div class="cfg-item cfg-t-row" data-id="${escapeHTML(t.id)}" title="Double-click to edit">
         <div class="cfg-item-info">
-          <div class="cfg-item-title">T${t.number}: ${t.name}</div>
-          <div class="cfg-item-sub">${sub}</div>
+          <div class="cfg-item-title">T${t.number}: ${escapeHTML(t.name)}</div>
+          <div class="cfg-item-sub">${escapeHTML(sub)}</div>
         </div>
-        <button class="btn btn-icon cfg-t-edit" data-id="${t.id}" title="Edit Tool">✎</button>
+        <button class="btn btn-icon cfg-t-edit" data-id="${escapeHTML(t.id)}" title="Edit Tool">✎</button>
       </div>`;
     })
     .join('');
@@ -3251,7 +3180,7 @@ document.getElementById('cfg-tool-del')!.addEventListener('click', async () => {
 
 function renderToolSelects(): void {
   const allOpts = loadedTools
-    .map((t) => `<option value="${t.id}">T${t.number}: ${t.name} (${t.diameterMm}mm)</option>`)
+    .map((t) => `<option value="${escapeHTML(t.id)}">T${t.number}: ${escapeHTML(t.name)} (${t.diameterMm}mm)</option>`)
     .join('');
   const prevCam = camToolSelect.value;
   camToolSelect.innerHTML = allOpts;
@@ -3497,8 +3426,8 @@ function renderLayerCheckboxes(shapes: ImportedShape[]): void {
   container.innerHTML = Array.from(groups.values())
     .map(
       (g) => `<label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-        <input type="checkbox" class="cam-layer-chk" value="${g.key}" ${g.white ? '' : 'checked'} style="width:auto;" />
-        <span>${g.label} (${g.count})</span>
+        <input type="checkbox" class="cam-layer-chk" value="${escapeHTML(g.key)}" ${g.white ? '' : 'checked'} style="width:auto;" />
+        <span>${escapeHTML(g.label)} (${g.count})</span>
       </label>`
     )
     .join('');
@@ -3713,17 +3642,23 @@ designFileInput.addEventListener('change', async (ev) => {
   }
   const sourcePath = (file as File & { path?: string }).path || file.name;
   const lower = file.name.toLowerCase();
-  if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.stl')) {
-    const reader = new FileReader();
-    reader.onload = async () => {
-      const res = String(reader.result || '');
-      const comma = res.indexOf(',');
-      await loadDesignPayload(sourcePath, file.name, undefined, comma >= 0 ? res.slice(comma + 1) : res);
-    };
-    reader.readAsDataURL(file);
-    return;
-  }
-  await loadDesignPayload(sourcePath, file.name, await file.text());
+  await withBusy(`Loading ${file.name}…`, async () => {
+    if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.stl')) {
+      const b64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const res = String(reader.result || '');
+          const comma = res.indexOf(',');
+          resolve(comma >= 0 ? res.slice(comma + 1) : res);
+        };
+        reader.onerror = () => reject(reader.error || new Error('Failed to read file'));
+        reader.readAsDataURL(file);
+      });
+      await loadDesignPayload(sourcePath, file.name, undefined, b64);
+      return;
+    }
+    await loadDesignPayload(sourcePath, file.name, await file.text());
+  });
 });
 
 async function generateVectorToolpath(): Promise<void> {
@@ -4007,21 +3942,19 @@ document.getElementById('btn-wiz-surf-gen')!.addEventListener('click', async () 
   }
 });
 
-document.getElementById('btn-wiz-surf-sim')!.addEventListener('click', () => {
+async function pushToolsGCode(target: 'sim' | 'run'): Promise<void> {
   const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
   if (!gcode) return;
-  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = gcode;
-  simDirty = true;
-  setMode('sim');
-  parseAndSimulate();
-});
+  if (target === 'sim') {
+    await pushToSimulate(gcode);
+  } else {
+    await loadRunGCode(gcode);
+    setMode('run');
+  }
+}
 
-document.getElementById('btn-wiz-surf-run')!.addEventListener('click', async () => {
-  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
-  if (!gcode) return;
-  await loadRunGCode(gcode);
-  setMode('run');
-});
+document.getElementById('btn-wiz-surf-sim')!.addEventListener('click', () => void pushToolsGCode('sim'));
+document.getElementById('btn-wiz-surf-run')!.addEventListener('click', () => void pushToolsGCode('run'));
 
 // 2. Steps/mm Calibration Wizard
 function updateCalibrationCalc(): void {
@@ -4059,9 +3992,9 @@ document.getElementById('btn-wiz-cal-jog')!.addEventListener('click', async () =
   try {
     await postJSON('/api/machine/jog', {
       sessionId,
-      dx: axis === 'X' ? cmd : 0,
-      dy: axis === 'Y' ? cmd : 0,
-      dz: axis === 'Z' ? cmd : 0,
+      x: axis === 'X' ? cmd : 0,
+      y: axis === 'Y' ? cmd : 0,
+      z: axis === 'Z' ? cmd : 0,
       feed: 1200,
     });
     log(`Jogged ${axis} by ${cmd}mm`);
@@ -4175,13 +4108,15 @@ document.getElementById('hm-file-input')!.addEventListener('change', async (ev) 
   const file = (ev.target as HTMLInputElement).files?.[0];
   if (!file) return;
   try {
-    const xyz = await file.text();
-    const res = await postJSON('/api/heightmap/import', { xyz });
-    toolsViewport.setHeightMap(res.grid);
-    hasHeightMap = true;
-    updateControlStates();
-    document.getElementById('hm-status')!.textContent = `Loaded ${file.name} (${res.grid.cols}x${res.grid.rows}).`;
-    document.getElementById('tools-overlay')!.textContent = `Height-Map (${res.grid.cols}x${res.grid.rows})`;
+    await withBusy(`Loading ${file.name}…`, async () => {
+      const xyz = await file.text();
+      const res = await postJSON('/api/heightmap/import', { xyz }, 'Importing height-map…');
+      toolsViewport.setHeightMap(res.grid);
+      hasHeightMap = true;
+      updateControlStates();
+      document.getElementById('hm-status')!.textContent = `Loaded ${file.name} (${res.grid.cols}x${res.grid.rows}).`;
+      document.getElementById('tools-overlay')!.textContent = `Height-Map (${res.grid.cols}x${res.grid.rows})`;
+    });
   } catch (err) {
     log(`Height-map load error: ${(err as Error).message}`);
   }
@@ -4411,10 +4346,10 @@ document.getElementById('btn-remote-qr')!.addEventListener('click', async () => 
     const data = await res.json();
     const urls = (data.urls as string[]) || [];
     document.getElementById('remote-url-box')!.innerHTML = urls
-      .map((u) => `<div><a href="${u}" target="_blank" style="color:var(--accent);">${u}</a></div>`)
+      .map((u) => `<div><a href="${escapeHTML(u)}" target="_blank" style="color:var(--accent);">${escapeHTML(u)}</a></div>`)
       .join('');
     document.getElementById('remote-qr-svg')!.innerHTML =
-      `<div style="padding:8px 14px; color:#111; font-size:12px; font-weight:600;">Scan / Open: ${data.primaryUrl}</div>`;
+      `<div style="padding:8px 14px; color:#111; font-size:12px; font-weight:600;">Scan / Open: ${escapeHTML(data.primaryUrl)}</div>`;
   } catch (err) {
     document.getElementById('remote-url-box')!.textContent = `Error: ${(err as Error).message}`;
   }
@@ -4448,20 +4383,8 @@ document.getElementById('btn-rot-gen')!.addEventListener('click', async () => {
     log(`Rotary surfacing error: ${(err as Error).message}`);
   }
 });
-document.getElementById('btn-rot-sim')!.addEventListener('click', () => {
-  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
-  if (!gcode) return;
-  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = gcode;
-  simDirty = true;
-  setMode('sim');
-  parseAndSimulate();
-});
-document.getElementById('btn-rot-run')!.addEventListener('click', async () => {
-  const gcode = (document.getElementById('tools-gcode') as HTMLTextAreaElement).value.trim();
-  if (!gcode) return;
-  await loadRunGCode(gcode);
-  setMode('run');
-});
+document.getElementById('btn-rot-sim')!.addEventListener('click', () => void pushToolsGCode('sim'));
+document.getElementById('btn-rot-run')!.addEventListener('click', () => void pushToolsGCode('run'));
 
 // Stats & Diagnostics
 async function refreshStats(): Promise<void> {
@@ -4477,7 +4400,7 @@ async function refreshStats(): Promise<void> {
       const dueIn = m.intervalHours - ((s.totalRunHours || 0) - (m.lastResetHours || 0));
       const row = document.createElement('div');
       row.className = 'cfg-item';
-      row.innerHTML = `<span>${m.name} (${dueIn <= 0 ? '<strong style="color:#ef4444">DUE</strong>' : `${dueIn.toFixed(1)}h left`})</span>`;
+      row.innerHTML = `<span>${escapeHTML(m.name)} (${dueIn <= 0 ? '<strong style="color:#ef4444">DUE</strong>' : `${dueIn.toFixed(1)}h left`})</span>`;
       const btn = document.createElement('button');
       btn.className = 'btn btn-icon';
       btn.textContent = 'Reset';

@@ -55,7 +55,7 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - **Why:** `return math.Hypot(...) < 0.05 || len(p) >= 3` always evaluates to `true` when `len(p) >= 3` (which was just checked), causing open waterline contours to be closed and gouged back to `p[0]`.
 - **How to Fix:** Remove `|| len(p) >= 3`.
 
-### 7. **[QUALITY / ARCH]** Silent Frontend/Backend API Contract Mismatches
+### 7. **[QUALITY / ARCH]** ✅ Fixed — Silent Frontend/Backend API Contract Mismatches
 - **Where:**
   - `frontend/src/main.ts` (`btn-trace-outline`, `btn-hm-from-gcode`) expects `insp.bounds` from `POST /api/gcode/inspect`, which `handleInspectGCode` (`internal/server/server.go:1577-1616`) never returns.
   - `frontend/src/main.ts` (`btn-wiz-cal-jog`) posts `{ dx, dy, dz }` to `/api/machine/jog`, whereas `handleJog` decodes `{ x, y, z, a }`.
@@ -76,14 +76,14 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - **Why:** Callers can read or overwrite arbitrary files outside intended project directories without going through native file dialogs.
 - **How to Fix:** Confine direct path reads/writes to an explicit workspace root (`EvalSymlinks` + `filepath.Rel`) or a server-side session allowlist of dialog-opened paths.
 
-### 11. **[SECURITY / QUALITY]** Stored/Reflected DOM XSS in `frontend/src/main.ts`
+### 11. **[SECURITY / QUALITY]** ✅ Fixed (XSS Escaping) — Stored/Reflected DOM XSS in `frontend/src/main.ts`
 - **Where:** `frontend/src/main.ts` (`renderLayerCheckboxes`, `renderMachineList`, `renderToolList`, `renderMacros`, `renderGrblTable`, `/api/remote/info`, port list).
 - **Why:** Untrusted strings (e.g., SVG/DXF layer names/colors or GRBL strings) are interpolated directly into `innerHTML`.
 - **How to Fix:** Build DOM nodes with `document.createElement` + `.textContent` or apply a strict `escapeHTML` helper.
 
-### 12. **[ARCH / QUALITY]** Monolithic `Server` & `main.ts` + Go/TS Carving Duplication
-- **Where:** `internal/server/server.go` (2,166 lines, single `s.mu` over unrelated state), `frontend/src/main.ts` (~5,100 lines), `frontend/src/viewer.ts` (duplicates `internal/sim/sim.go` flat/ball/V-bit carving math).
-- **How to Fix:** Split `Server` into focused domain services (`MachineCoordinator`, `WorkspaceService`, `CAMService`) + route files; split `main.ts` into feature modules + `api.ts`; keep math in Go and stream compact height-field deltas to `viewer.ts`.
+### 12. **[ARCH / QUALITY]** 🔄 Partially Fixed — Monolithic `Server` & `main.ts` + Go/TS Carving Duplication
+- **Done:** Split `internal/server/server.go` into 6 domain files (`server.go`, `ws.go`, `routes_machine.go`, `routes_cam.go`, `routes_stores.go`, `routes_files.go`) with scoped `heightMapMu` / `meshMu`; extracted `frontend/src/api.ts`.
+- **Remaining:** Further split `frontend/src/main.ts` into panel modules; move live-carving math in `frontend/src/viewer.ts` to Go-computed height-field deltas.
 
 ### 13. **[OBS]** No Graceful Shutdown or Structured Logging (`slog`) & Silent Persistence Errors
 - **Where:** `cmd/cnc-controller/main.go`, `internal/server/server.go` (`ListenAndServe`, `handleStream` with `context.Background()`, `broadcastJSON`), `internal/stats/store.go:81-83` (ignores `json.Unmarshal` error).
@@ -112,11 +112,11 @@ Overall, the core mathematical and hardware packages (`internal/cam`, `internal/
 - **Restrict `/api/machine/test-connection`:** Require auth and validate `host:port` targets.
 
 ### Architecture & Code Quality
-- **Fail-fast `server.New` & `os.Executable()` (`internal/server/server.go`, `cmd/cnc-controller/main.go`):** Validate required stores/transports at startup rather than silent nil fallbacks.
+- **Fail-fast `server.New` & `os.Executable()` (`internal/server/server.go`, `cmd/cnc-controller/main.go`):** ✅ `os.Executable()` now fails fast in `cmd/cnc-controller/main.go`; remaining: validate required stores/transports in `server.New`.
 - **Fix uncorrelated `ackCh` & move polling into `Controller` (`internal/controller/controller.go`):** Serialize command-response transactions instead of `goto drained`, and own the 100ms status poller inside `Controller`.
-- **Multi-tool simulation (`internal/server/server.go`):** Pass per-tool `map[int]sim.ToolProfile` to `sim.SimulateWithTool` so `T# M6` tool changes use the right cutter geometry.
-- **Atomic file writes (`internal/config/settings.go`, `internal/project/project.go`):** Write to temp file + `os.Rename` to protect against Raspberry Pi power loss.
-- **DRY cleanup (`server.go`, `postproc.go`, `main.ts`):** Extract `finalizeAndSimulate`, `requireController`, `decodeJSON`, and generic store handlers in `server.go`; reuse `stripComments`/`tokenizeWords` in `ApplyBacklash`; remove dead `_ = machine.Axes{}` (`recovery.go:115`), custom `mathMax` (`server.go:1697`), and pointer-to-map (`*map[int]bool` in `sim.go:206`).
+- ✅ **Multi-tool simulation (`internal/server/routes_cam.go`, `internal/sim/sim.go`):** Added `SimulateWithToolsContext` and wired per-tool `map[int]sim.ToolProfile` from `handleCAMGenerate` so `T# M6` tool changes use the right cutter geometry.
+- ✅ **Atomic file writes (`internal/config/settings.go`, `internal/project/project.go`):** Write to temp file + `os.Rename` to protect against Raspberry Pi power loss.
+- ✅ **DRY & Dead Code cleanup (`internal/server/`, `frontend/src/main.ts`, `recovery.go`):** Extracted `finalizeAndSimulate`, `requireController`, `decodeJSON`, and generic store handlers; removed dead `_ = machine.Axes{}` (`recovery.go:115`), custom `mathMax`, and redundant `typeof activeProject` guards; deduplicated wizard Simulate/Run handlers via `pushToolsGCode`. *(Remaining: reuse `stripComments`/`tokenizeWordsInto` in `ApplyBacklash` — already done in `postproc.go`!)*
 
 ### Testing & Observability
 - **Test `internal/mesh3d` (`59.9%`):** Add tests for `NormalizeToWorkOrigin`, `Transformed`, malformed STL/OBJ errors, and >50-triangle `KDTree` recursion.

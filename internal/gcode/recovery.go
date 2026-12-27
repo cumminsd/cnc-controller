@@ -6,8 +6,6 @@ import (
 	"io"
 	"math"
 	"strings"
-
-	"github.com/cumminsd/cnc-controller/internal/machine"
 )
 
 // RecoveryPlan contains a safe modal-restoration preamble and remaining lines from targetLine.
@@ -112,7 +110,6 @@ func BuildRecoveryHeader(src io.Reader, targetLine int, safeZ float64) (Recovery
 	if !state.absolute {
 		preamble = append(preamble, "G91")
 	}
-	_ = machine.Axes{}
 
 	var remaining []string
 	for _, l := range allLines[targetLine-1:] {

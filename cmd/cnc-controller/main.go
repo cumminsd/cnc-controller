@@ -86,7 +86,10 @@ func main() {
 		srv *server.Server
 		app *application.App
 	)
-	exePath, _ := os.Executable()
+	exePath, err := os.Executable()
+	if err != nil {
+		log.Fatalf("resolve executable path: %v", err)
+	}
 	up, err := updater.New(updater.Config{
 		Repo:          "cumminsd/cnc-controller",
 		CurrentVer:    ver,

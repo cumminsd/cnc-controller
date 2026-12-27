@@ -96,6 +96,11 @@ func SimulateWithTool(prog gcode.Program, stock Stock, tool ToolProfile) (*Resul
 
 // SimulateWithToolContext executes prog against stock and aborts early if ctx is cancelled.
 func SimulateWithToolContext(ctx context.Context, prog gcode.Program, stock Stock, tool ToolProfile) (*Result, error) {
+	return SimulateWithToolsContext(ctx, prog, stock, tool, nil)
+}
+
+// SimulateWithToolsContext executes prog against stock, switching tool profiles on T# M6 tool changes.
+func SimulateWithToolsContext(ctx context.Context, prog gcode.Program, stock Stock, tool ToolProfile, toolsByNumber map[int]ToolProfile) (*Result, error) {
 	if stock.WidthX <= 0 || stock.DepthY <= 0 || stock.HeightZ <= 0 {
 		return nil, fmt.Errorf("stock dimensions must be positive, got %+v", stock)
 	}
@@ -131,12 +136,19 @@ func SimulateWithToolContext(ctx context.Context, prog gcode.Program, stock Stoc
 
 	gougedLines := make(map[int]bool)
 	breakageLines := make(map[int]bool)
+	activeTool := tool
 
 	for i, seg := range prog.Segments {
 		if i&255 == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if seg.Type == gcode.SegToolChange || seg.Type == gcode.SegDwell {
+		if seg.Type == gcode.SegToolChange {
+			if next, ok := toolsByNumber[seg.ToolNumber]; ok && next.DiameterMM > 0 {
+				activeTool = next
+			}
+			continue
+		}
+		if seg.Type == gcode.SegDwell {
 			continue
 		}
 
@@ -174,7 +186,7 @@ func SimulateWithToolContext(ctx context.Context, prog gcode.Program, stock Stoc
 		}
 
 		for i := 0; i+1 < len(pts); i++ {
-			carveSegment(res, pts[i], pts[i+1], tool, gougedLines, breakageLines, seg.LineNumber)
+			carveSegment(res, pts[i], pts[i+1], activeTool, gougedLines, breakageLines, seg.LineNumber)
 		}
 	}
 
