@@ -39,6 +39,7 @@ An all-in-one desktop and shop-floor application that imports source files, gene
   - [https://github.com/grblHAL](https://github.com/grblHAL)
   - [https://github.com/grblHAL/core](https://github.com/grblHAL/core)
 
+  - [https://github.com/bdring/FluidNC](https://github.com/bdring/FluidNC)
 - **Other GCode Generators**
   - [https://github.com/SebKuzminsky/pycam](https://github.com/SebKuzminsky/pycam)
 - **Other GCode Senders**
