@@ -226,6 +226,21 @@ func parseBinarySTL(raw []byte, triCount uint32) (*Mesh, error) {
 	return m, nil
 }
 
+func nextToken(s string, pos int) (tok string, nextPos int) {
+	n := len(s)
+	for pos < n && (s[pos] == ' ' || s[pos] == '\t' || s[pos] == '\r') {
+		pos++
+	}
+	if pos >= n {
+		return "", n
+	}
+	start := pos
+	for pos < n && s[pos] != ' ' && s[pos] != '\t' && s[pos] != '\r' {
+		pos++
+	}
+	return s[start:pos], pos
+}
+
 func parseASCIISTL(r io.Reader) (*Mesh, error) {
 	var tris []Triangle
 	var verts [3]Vec3
@@ -235,13 +250,16 @@ func parseASCIISTL(r io.Reader) (*Mesh, error) {
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if strings.HasPrefix(line, "vertex ") || strings.HasPrefix(line, "vertex\t") {
-			fields := strings.Fields(line)
-			if len(fields) < 4 {
+			pos := len("vertex")
+			t1, pos := nextToken(line, pos)
+			t2, pos := nextToken(line, pos)
+			t3, _ := nextToken(line, pos)
+			if t1 == "" || t2 == "" || t3 == "" {
 				continue
 			}
-			x, err1 := strconv.ParseFloat(fields[1], 64)
-			y, err2 := strconv.ParseFloat(fields[2], 64)
-			z, err3 := strconv.ParseFloat(fields[3], 64)
+			x, err1 := strconv.ParseFloat(t1, 64)
+			y, err2 := strconv.ParseFloat(t2, 64)
+			z, err3 := strconv.ParseFloat(t3, 64)
 			if err1 != nil || err2 != nil || err3 != nil {
 				return nil, fmt.Errorf("invalid ASCII STL vertex %q", line)
 			}
@@ -265,34 +283,42 @@ func parseASCIISTL(r io.Reader) (*Mesh, error) {
 func ParseOBJ(r io.Reader) (*Mesh, error) {
 	var vertices []Vec3
 	var tris []Triangle
+	var faceIdx []int
 
 	scanner := bufio.NewScanner(r)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
-		if line == "" || strings.HasPrefix(line, "#") {
+		if line == "" || line[0] == '#' {
 			continue
 		}
-		fields := strings.Fields(line)
-		switch fields[0] {
+		head, pos := nextToken(line, 0)
+		switch head {
 		case "v":
-			if len(fields) < 4 {
+			t1, p := nextToken(line, pos)
+			t2, p := nextToken(line, p)
+			t3, _ := nextToken(line, p)
+			if t1 == "" || t2 == "" || t3 == "" {
 				continue
 			}
-			x, err1 := strconv.ParseFloat(fields[1], 64)
-			y, err2 := strconv.ParseFloat(fields[2], 64)
-			z, err3 := strconv.ParseFloat(fields[3], 64)
+			x, err1 := strconv.ParseFloat(t1, 64)
+			y, err2 := strconv.ParseFloat(t2, 64)
+			z, err3 := strconv.ParseFloat(t3, 64)
 			if err1 != nil || err2 != nil || err3 != nil {
 				return nil, fmt.Errorf("invalid OBJ vertex %q", line)
 			}
 			vertices = append(vertices, Vec3{x, y, z})
 		case "f":
-			if len(fields) < 4 {
-				continue
-			}
-			var faceIdx []int
-			for _, tok := range fields[1:] {
-				parts := strings.Split(tok, "/")
-				idx, err := strconv.Atoi(parts[0])
+			faceIdx = faceIdx[:0]
+			for {
+				var tok string
+				tok, pos = nextToken(line, pos)
+				if tok == "" {
+					break
+				}
+				if slash := strings.IndexByte(tok, '/'); slash >= 0 {
+					tok = tok[:slash]
+				}
+				idx, err := strconv.Atoi(tok)
 				if err != nil {
 					return nil, fmt.Errorf("invalid OBJ face index %q", tok)
 				}
@@ -305,6 +331,9 @@ func ParseOBJ(r io.Reader) (*Mesh, error) {
 					return nil, fmt.Errorf("OBJ vertex index %d out of range", idx)
 				}
 				faceIdx = append(faceIdx, idx)
+			}
+			if len(faceIdx) < 3 {
+				continue
 			}
 			for i := 1; i+1 < len(faceIdx); i++ {
 				tris = append(tris, makeTriangle(vertices[faceIdx[0]], vertices[faceIdx[i]], vertices[faceIdx[i+1]]))
@@ -331,6 +360,7 @@ type KDTree struct {
 type kdNode struct {
 	minX, maxX float64
 	minY, maxY float64
+	maxZ       float64
 	indices    []int
 	left       *kdNode
 	right      *kdNode
@@ -355,6 +385,7 @@ func buildKDNode(tris []Triangle, idx []int, depth int) *kdNode {
 	n := &kdNode{
 		minX: math.Inf(1), maxX: math.Inf(-1),
 		minY: math.Inf(1), maxY: math.Inf(-1),
+		maxZ: math.Inf(-1),
 	}
 	for _, i := range idx {
 		t := &tris[i]
@@ -369,6 +400,9 @@ func buildKDNode(tris []Triangle, idx []int, depth int) *kdNode {
 		}
 		if t.MaxY > n.maxY {
 			n.maxY = t.MaxY
+		}
+		if t.MaxZ > n.maxZ {
+			n.maxZ = t.MaxZ
 		}
 	}
 	if len(idx) <= 12 || depth >= 20 {
@@ -397,27 +431,32 @@ func (k *KDTree) Triangle(idx int) Triangle {
 
 // QueryXY returns indices of all triangles whose XY AABB overlaps [minX..maxX] x [minY..maxY].
 func (k *KDTree) QueryXY(minX, minY, maxX, maxY float64) []int {
-	if k == nil || k.root == nil {
-		return nil
-	}
-	var out []int
-	queryKDNode(k.mesh.Triangles, k.root, minX, minY, maxX, maxY, &out)
-	return out
+	return k.QueryXYInto(minX, minY, maxX, maxY, math.Inf(-1), nil)
 }
 
-func queryKDNode(tris []Triangle, n *kdNode, minX, minY, maxX, maxY float64, out *[]int) {
-	if n == nil || n.maxX < minX || n.minX > maxX || n.maxY < minY || n.minY > maxY {
+// QueryXYInto appends indices of triangles overlapping [minX..maxX] x [minY..maxY] with MaxZ > minZFloor into dst.
+func (k *KDTree) QueryXYInto(minX, minY, maxX, maxY, minZFloor float64, dst []int) []int {
+	dst = dst[:0]
+	if k == nil || k.root == nil {
+		return dst
+	}
+	queryKDNode(k.mesh.Triangles, k.root, minX, minY, maxX, maxY, minZFloor, &dst)
+	return dst
+}
+
+func queryKDNode(tris []Triangle, n *kdNode, minX, minY, maxX, maxY, minZFloor float64, out *[]int) {
+	if n == nil || n.maxZ <= minZFloor || n.maxX < minX || n.minX > maxX || n.maxY < minY || n.minY > maxY {
 		return
 	}
 	if n.indices != nil {
 		for _, idx := range n.indices {
 			t := &tris[idx]
-			if t.MaxX >= minX && t.MinX <= maxX && t.MaxY >= minY && t.MinY <= maxY {
+			if t.MaxZ > minZFloor && t.MaxX >= minX && t.MinX <= maxX && t.MaxY >= minY && t.MinY <= maxY {
 				*out = append(*out, idx)
 			}
 		}
 		return
 	}
-	queryKDNode(tris, n.left, minX, minY, maxX, maxY, out)
-	queryKDNode(tris, n.right, minX, minY, maxX, maxY, out)
+	queryKDNode(tris, n.left, minX, minY, maxX, maxY, minZFloor, out)
+	queryKDNode(tris, n.right, minX, minY, maxX, maxY, minZFloor, out)
 }

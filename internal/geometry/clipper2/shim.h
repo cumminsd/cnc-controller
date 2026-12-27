@@ -21,6 +21,7 @@ typedef struct {
 typedef struct {
   c2_path* paths;
   size_t len;
+  c2_point* flat_points;
 } c2_paths;
 
 c2_paths c2_boolean_op(

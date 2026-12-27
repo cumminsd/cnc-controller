@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
+	"math"
 	"net"
 	"net/http"
 	"os"
@@ -190,7 +193,48 @@ func (s *Server) Handler() http.Handler {
 
 // ListenAndServe starts the HTTP server on the configured address.
 func (s *Server) ListenAndServe() error {
-	return http.ListenAndServe(s.cfg.Addr, s.mux)
+	srv := &http.Server{
+		Addr:              s.cfg.Addr,
+		Handler:           s.mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	return srv.ListenAndServe()
+}
+
+type compactSimulation struct {
+	Stock            sim.Stock          `json:"stock"`
+	Cols             int                `json:"cols"`
+	Rows             int                `json:"rows"`
+	HeightsB64       string             `json:"heightsB64,omitempty"`
+	Toolpaths        []sim.Polyline     `json:"toolpaths"`
+	GougeWarnings    []sim.GougeWarning `json:"gougeWarnings,omitempty"`
+	BreakageWarnings []sim.GougeWarning `json:"breakageWarnings,omitempty"`
+	TotalDurationSec float64            `json:"totalDurationSec"`
+}
+
+func compactSimPayload(res *sim.Result) compactSimulation {
+	if res == nil {
+		return compactSimulation{}
+	}
+	var b64 string
+	if len(res.Heights) > 0 {
+		raw := make([]byte, len(res.Heights)*4)
+		for i, v := range res.Heights {
+			binary.LittleEndian.PutUint32(raw[i*4:], math.Float32bits(v))
+		}
+		b64 = base64.StdEncoding.EncodeToString(raw)
+	}
+	return compactSimulation{
+		Stock:            res.Stock,
+		Cols:             res.Cols,
+		Rows:             res.Rows,
+		HeightsB64:       b64,
+		Toolpaths:        res.Toolpaths,
+		GougeWarnings:    res.GougeWarnings,
+		BreakageWarnings: res.BreakageWarnings,
+		TotalDurationSec: res.TotalDurationSec,
+	}
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -287,6 +331,7 @@ type parseRequest struct {
 }
 
 func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	var req parseRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		writeErr(w, http.StatusBadRequest, "invalid JSON payload: "+err.Error())
@@ -310,7 +355,7 @@ func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
 			tool.Type = "flat"
 		}
 	}
-	simRes, err := sim.SimulateWithTool(prog, req.Stock, tool)
+	simRes, err := sim.SimulateWithToolContext(r.Context(), prog, req.Stock, tool)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -324,8 +369,7 @@ func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
-		"program":     prog,
-		"simulation":  simRes,
+		"simulation":  compactSimPayload(simRes),
 		"boundsOk":    boundsOK,
 		"boundsError": boundsErr,
 	})
@@ -985,40 +1029,52 @@ func (s *Server) handleHeightMapDelete(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleMeshImport(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		FileName    string  `json:"fileName"`
-		DataBase64  string  `json:"dataBase64"`
-		TextContent string  `json:"textContent"`
-		Scale       float64 `json:"scale"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	var raw []byte
-	if req.DataBase64 != "" {
-		var err error
-		raw, err = base64.StdEncoding.DecodeString(req.DataBase64)
-		if err != nil {
-			writeErr(w, http.StatusBadRequest, "invalid base64 mesh data: "+err.Error())
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
+	var fileName string
+	var scale float64
+	var reader io.Reader
+
+	if strings.HasPrefix(r.Header.Get("Content-Type"), "application/octet-stream") {
+		fileName = r.URL.Query().Get("fileName")
+		scale, _ = strconv.ParseFloat(r.URL.Query().Get("scale"), 64)
+		reader = r.Body
+	} else {
+		var req struct {
+			FileName    string  `json:"fileName"`
+			DataBase64  string  `json:"dataBase64"`
+			TextContent string  `json:"textContent"`
+			Scale       float64 `json:"scale"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-	} else {
-		raw = []byte(req.TextContent)
+		fileName = req.FileName
+		scale = req.Scale
+		if req.DataBase64 != "" {
+			raw, err := base64.StdEncoding.DecodeString(req.DataBase64)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, "invalid base64 mesh data: "+err.Error())
+				return
+			}
+			reader = bytes.NewReader(raw)
+		} else {
+			reader = strings.NewReader(req.TextContent)
+		}
 	}
-	low := strings.ToLower(req.FileName)
+	low := strings.ToLower(fileName)
 	var m *mesh3d.Mesh
 	var err error
 	if strings.HasSuffix(low, ".obj") {
-		m, err = mesh3d.ParseOBJ(bytes.NewReader(raw))
+		m, err = mesh3d.ParseOBJ(reader)
 	} else {
-		m, err = mesh3d.ParseSTL(bytes.NewReader(raw))
+		m, err = mesh3d.ParseSTL(reader)
 	}
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	m.NormalizeToWorkOrigin(req.Scale)
+	m.NormalizeToWorkOrigin(scale)
 	s.mu.Lock()
 	s.loadedMesh = m
 	s.mu.Unlock()
@@ -1062,7 +1118,7 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 	var nc string
 	var err error
 	if req.Strategy == "waterline" {
-		nc, err = cam3d.GenerateWaterline(m, cam3d.WaterlineConfig{
+		nc, err = cam3d.GenerateWaterlineContext(r.Context(), m, cam3d.WaterlineConfig{
 			Cutter:       req.Cutter,
 			StepdownMM:   req.StepdownMM,
 			SafeZ:        req.SafeZ,
@@ -1075,7 +1131,7 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 		if req.Strategy == "drop-spiral" {
 			pat = cam3d.PatternSpiral
 		}
-		nc, err = cam3d.GenerateDropCutter(m, cam3d.DropCutterConfig{
+		nc, err = cam3d.GenerateDropCutterContext(r.Context(), m, cam3d.DropCutterConfig{
 			Cutter:       req.Cutter,
 			Pattern:      pat,
 			StepoverMM:   req.StepoverMM,
@@ -1110,7 +1166,7 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 	if req.Cutter.Type == cam3d.CutterSpherical {
 		meshToolType = "ball"
 	}
-	simRes, err := sim.SimulateWithTool(prog, stock, sim.ToolProfile{
+	simRes, err := sim.SimulateWithToolContext(r.Context(), prog, stock, sim.ToolProfile{
 		Type:       meshToolType,
 		DiameterMM: mathMax(0.5, req.Cutter.RadiusMM*2.0),
 	})
@@ -1120,8 +1176,7 @@ func (s *Server) handleMeshGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gcode":      nc,
-		"program":    prog,
-		"simulation": simRes,
+		"simulation": compactSimPayload(simRes),
 	})
 }
 
@@ -1458,6 +1513,7 @@ func (s *Server) handleCAMImport(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	var req struct {
 		Job        cam.Job   `json:"job"`
 		Stock      sim.Stock `json:"stock"`
@@ -1482,7 +1538,7 @@ func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 		req.Stock = sim.Stock{WidthX: 200, DepthY: 200, HeightZ: 15, ResolutionMM: 1.0}
 	}
 	opTool := req.Job.Operations[0].Tool
-	simRes, err := sim.SimulateWithTool(prog, req.Stock, sim.ToolProfile{
+	simRes, err := sim.SimulateWithToolContext(r.Context(), prog, req.Stock, sim.ToolProfile{
 		Type:          string(opTool.Type),
 		DiameterMM:    opTool.DiameterMM,
 		AngleDeg:      opTool.AngleDeg,
@@ -1494,12 +1550,12 @@ func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gcode":      nc,
-		"program":    prog,
-		"simulation": simRes,
+		"simulation": compactSimPayload(simRes),
 	})
 }
 
 func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<20)
 	var req struct {
 		ImageBase64 string           `json:"imageBase64"`
 		Options     raster.Options   `json:"options"`
@@ -1525,7 +1581,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 	hm.Transform(tr.ScaleX, tr.RotateDeg, tr.MirrorX, tr.MirrorY)
 	req.Job.OffsetXMM += tr.TranslateX
 	req.Job.OffsetYMM += tr.TranslateY
-	nc, err := raster.GenerateGCode(hm, req.Job)
+	nc, err := raster.GenerateGCodeContext(r.Context(), hm, req.Job)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -1542,7 +1598,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		HeightZ:      mathMax(req.Job.MaxDepthMM+2, 12),
 		ResolutionMM: mathMax(0.5, mathMax(hm.WidthMM, hm.HeightMM)/200),
 	}
-	simRes, err := sim.SimulateWithTool(prog, stock, sim.ToolProfile{
+	simRes, err := sim.SimulateWithToolContext(r.Context(), prog, stock, sim.ToolProfile{
 		Type:       "ball",
 		DiameterMM: req.Job.FinishTool.DiameterMM,
 	})
@@ -1552,8 +1608,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gcode":      nc,
-		"program":    prog,
-		"simulation": simRes,
+		"simulation": compactSimPayload(simRes),
 	})
 }
 
@@ -1823,15 +1878,17 @@ func (s *Server) handleRotarySurfacing(w http.ResponseWriter, r *http.Request) {
 		HeightZ:      mathMax(10, req.Config.StartDiamMM*0.5+5),
 		ResolutionMM: 1.0,
 	}
-	simRes, err := sim.Simulate(prog, stock, mathMax(1, req.Config.ToolDiamMM*0.5))
+	simRes, err := sim.SimulateWithToolContext(r.Context(), prog, stock, sim.ToolProfile{
+		Type:       "flat",
+		DiameterMM: mathMax(2, req.Config.ToolDiamMM),
+	})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"gcode":      nc,
-		"program":    prog,
-		"simulation": simRes,
+		"simulation": compactSimPayload(simRes),
 	})
 }
 

@@ -34,30 +34,40 @@ Clipper2Lib::Paths64 to_cpp_paths(const c2_paths* in) {
 }
 
 c2_paths to_c_paths(const Clipper2Lib::Paths64& in) {
-  c2_paths out{nullptr, 0};
+  c2_paths out{nullptr, 0, nullptr};
   if (in.empty()) {
     return out;
+  }
+  size_t total_pts = 0;
+  for (const auto& src : in) {
+    total_pts += src.size();
   }
   out.paths = static_cast<c2_path*>(std::calloc(in.size(), sizeof(c2_path)));
   if (!out.paths) {
     return out;
   }
+  if (total_pts > 0) {
+    out.flat_points = static_cast<c2_point*>(std::malloc(total_pts * sizeof(c2_point)));
+    if (!out.flat_points) {
+      std::free(out.paths);
+      return c2_paths{nullptr, 0, nullptr};
+    }
+  }
   out.len = in.size();
+  size_t offset = 0;
   for (size_t i = 0; i < in.size(); ++i) {
     const auto& src = in[i];
     if (src.empty()) {
       continue;
     }
-    out.paths[i].points = static_cast<c2_point*>(std::malloc(src.size() * sizeof(c2_point)));
-    if (!out.paths[i].points) {
-      c2_free_paths(out);
-      return c2_paths{nullptr, 0};
-    }
+    c2_point* dst = out.flat_points + offset;
+    out.paths[i].points = dst;
     out.paths[i].len = src.size();
     for (size_t j = 0; j < src.size(); ++j) {
-      out.paths[i].points[j].x = src[j].x;
-      out.paths[i].points[j].y = src[j].y;
+      dst[j].x = src[j].x;
+      dst[j].y = src[j].y;
     }
+    offset += src.size();
   }
   return out;
 }
@@ -71,21 +81,25 @@ c2_paths c2_boolean_op(
     int fill_rule,
     const c2_paths* subjects,
     const c2_paths* clips) {
-  Clipper2Lib::Clipper64 clipper;
-  Clipper2Lib::Paths64 subj = to_cpp_paths(subjects);
-  Clipper2Lib::Paths64 clp = to_cpp_paths(clips);
-  if (!subj.empty()) {
-    clipper.AddSubject(subj);
+  try {
+    Clipper2Lib::Clipper64 clipper;
+    Clipper2Lib::Paths64 subj = to_cpp_paths(subjects);
+    Clipper2Lib::Paths64 clp = to_cpp_paths(clips);
+    if (!subj.empty()) {
+      clipper.AddSubject(subj);
+    }
+    if (!clp.empty()) {
+      clipper.AddClip(clp);
+    }
+    Clipper2Lib::Paths64 solution;
+    clipper.Execute(
+        static_cast<Clipper2Lib::ClipType>(clip_type),
+        static_cast<Clipper2Lib::FillRule>(fill_rule),
+        solution);
+    return to_c_paths(solution);
+  } catch (...) {
+    return c2_paths{nullptr, 0, nullptr};
   }
-  if (!clp.empty()) {
-    clipper.AddClip(clp);
-  }
-  Clipper2Lib::Paths64 solution;
-  clipper.Execute(
-      static_cast<Clipper2Lib::ClipType>(clip_type),
-      static_cast<Clipper2Lib::FillRule>(fill_rule),
-      solution);
-  return to_c_paths(solution);
 }
 
 c2_paths c2_offset_paths(
@@ -94,27 +108,26 @@ c2_paths c2_offset_paths(
     int join_type,
     int end_type,
     double miter_limit) {
-  Clipper2Lib::Paths64 src = to_cpp_paths(paths);
-  if (src.empty()) {
-    return c2_paths{nullptr, 0};
+  try {
+    Clipper2Lib::Paths64 src = to_cpp_paths(paths);
+    if (src.empty()) {
+      return c2_paths{nullptr, 0, nullptr};
+    }
+    Clipper2Lib::ClipperOffset offsetter(miter_limit);
+    offsetter.AddPaths(
+        src,
+        static_cast<Clipper2Lib::JoinType>(join_type),
+        static_cast<Clipper2Lib::EndType>(end_type));
+    Clipper2Lib::Paths64 solution;
+    offsetter.Execute(delta, solution);
+    return to_c_paths(solution);
+  } catch (...) {
+    return c2_paths{nullptr, 0, nullptr};
   }
-  Clipper2Lib::ClipperOffset offsetter(miter_limit);
-  offsetter.AddPaths(
-      src,
-      static_cast<Clipper2Lib::JoinType>(join_type),
-      static_cast<Clipper2Lib::EndType>(end_type));
-  Clipper2Lib::Paths64 solution;
-  offsetter.Execute(delta, solution);
-  return to_c_paths(solution);
 }
 
 void c2_free_paths(c2_paths paths) {
-  if (!paths.paths) {
-    return;
-  }
-  for (size_t i = 0; i < paths.len; ++i) {
-    std::free(paths.paths[i].points);
-  }
+  std::free(paths.flat_points);
   std::free(paths.paths);
 }
 

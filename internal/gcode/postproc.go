@@ -1,6 +1,7 @@
 package gcode
 
 import (
+	"bufio"
 	"fmt"
 	"math"
 	"strconv"
@@ -55,11 +56,69 @@ func TileGCode(nc string, cfg TileConfig) ([]TileOutput, error) {
 		rows = 1
 	}
 
+	// Expand arcs into linear segments once and bucket all cut segments into overlapping tiles (O(S)).
+	type linearSeg struct {
+		ax, ay, az, bx, by, bz float64
+		feed, spindle          float64
+	}
+	buckets := make([][]linearSeg, rows*cols)
+	addSegToBuckets := func(s linearSeg) {
+		sMinX, sMaxX := math.Min(s.ax, s.bx), math.Max(s.ax, s.bx)
+		sMinY, sMaxY := math.Min(s.ay, s.by), math.Max(s.ay, s.by)
+		c0 := int(math.Floor((sMinX - minB.X - cfg.TileWidthMM) / stepX))
+		c1 := int(math.Floor((sMaxX - minB.X) / stepX))
+		r0 := int(math.Floor((sMinY - minB.Y - cfg.TileHeightMM) / stepY))
+		r1 := int(math.Floor((sMaxY - minB.Y) / stepY))
+		if c0 < 0 {
+			c0 = 0
+		}
+		if c1 >= cols {
+			c1 = cols - 1
+		}
+		if r0 < 0 {
+			r0 = 0
+		}
+		if r1 >= rows {
+			r1 = rows - 1
+		}
+		for r := r0; r <= r1; r++ {
+			for c := c0; c <= c1; c++ {
+				buckets[r*cols+c] = append(buckets[r*cols+c], s)
+			}
+		}
+	}
+
+	for _, seg := range prog.Segments {
+		if seg.Type == SegRapid || seg.Type == SegToolChange || seg.Type == SegDwell {
+			continue
+		}
+		if seg.Type == SegArcCW || seg.Type == SegArcCCW {
+			pts := DiscretizeArc(seg, 0.25)
+			for i := 1; i < len(pts); i++ {
+				addSegToBuckets(linearSeg{
+					ax: pts[i-1].X, ay: pts[i-1].Y, az: pts[i-1].Z,
+					bx: pts[i].X, by: pts[i].Y, bz: pts[i].Z,
+					feed: seg.FeedMMPerMin, spindle: seg.SpindleRPM,
+				})
+			}
+		} else {
+			addSegToBuckets(linearSeg{
+				ax: seg.Start.X, ay: seg.Start.Y, az: seg.Start.Z,
+				bx: seg.End.X, by: seg.End.Y, bz: seg.End.Z,
+				feed: seg.FeedMMPerMin, spindle: seg.SpindleRPM,
+			})
+		}
+	}
+
 	var tiles []TileOutput
 	for r := 0; r < rows; r++ {
 		minY := minB.Y + float64(r)*stepY
 		maxY := minY + cfg.TileHeightMM
 		for c := 0; c < cols; c++ {
+			tileSegs := buckets[r*cols+c]
+			if len(tileSegs) == 0 {
+				continue
+			}
 			minX := minB.X + float64(c)*stepX
 			maxX := minX + cfg.TileWidthMM
 
@@ -69,6 +128,7 @@ func TileGCode(nc string, cfg TileConfig) ([]TileOutput, error) {
 			}
 
 			var sb strings.Builder
+			sb.Grow(len(tileSegs) * 32)
 			fmt.Fprintf(&sb, "(Tile col=%d row=%d X[%.2f..%.2f] Y[%.2f..%.2f])\n", c, r, minX, maxX, minY, maxY)
 			sb.WriteString("G21 G90 G17\n")
 			fmt.Fprintf(&sb, "G0 Z%.3f\n", cfg.SafeZ)
@@ -77,27 +137,22 @@ func TileGCode(nc string, cfg TileConfig) ([]TileOutput, error) {
 			curX, curY, curZ := math.NaN(), math.NaN(), cfg.SafeZ
 			lastSpindle := 0.0
 
-			for _, seg := range prog.Segments {
-				if seg.Type == SegRapid {
-					continue
-				}
-				ax, ay, az := seg.Start.X, seg.Start.Y, seg.Start.Z
-				bx, by, bz := seg.End.X, seg.End.Y, seg.End.Z
-				t0, t1, ok := clipSegmentXY(ax, ay, bx, by, minX, minY, maxX, maxY)
+			for _, seg := range tileSegs {
+				t0, t1, ok := clipSegmentXY(seg.ax, seg.ay, seg.bx, seg.by, minX, minY, maxX, maxY)
 				if !ok {
 					continue
 				}
 				hasSeg = true
-				sx := ax + t0*(bx-ax) - offX
-				sy := ay + t0*(by-ay) - offY
-				sz := az + t0*(bz-az)
-				ex := ax + t1*(bx-ax) - offX
-				ey := ay + t1*(by-ay) - offY
-				ez := az + t1*(bz-az)
+				sx := seg.ax + t0*(seg.bx-seg.ax) - offX
+				sy := seg.ay + t0*(seg.by-seg.ay) - offY
+				sz := seg.az + t0*(seg.bz-seg.az)
+				ex := seg.ax + t1*(seg.bx-seg.ax) - offX
+				ey := seg.ay + t1*(seg.by-seg.ay) - offY
+				ez := seg.az + t1*(seg.bz-seg.az)
 
-				if seg.SpindleRPM > 0 && seg.SpindleRPM != lastSpindle {
-					fmt.Fprintf(&sb, "S%.0f M3\n", seg.SpindleRPM)
-					lastSpindle = seg.SpindleRPM
+				if seg.spindle > 0 && seg.spindle != lastSpindle {
+					fmt.Fprintf(&sb, "S%.0f M3\n", seg.spindle)
+					lastSpindle = seg.spindle
 				}
 
 				if math.IsNaN(curX) || math.Hypot(sx-curX, sy-curY) > 0.01 {
@@ -105,11 +160,11 @@ func TileGCode(nc string, cfg TileConfig) ([]TileOutput, error) {
 						fmt.Fprintf(&sb, "G0 Z%.3f\n", cfg.SafeZ)
 					}
 					fmt.Fprintf(&sb, "G0 X%.3f Y%.3f\n", sx, sy)
-					fmt.Fprintf(&sb, "G1 Z%.3f F%.1f\n", sz, math.Max(100, seg.FeedMMPerMin))
+					fmt.Fprintf(&sb, "G1 Z%.3f F%.1f\n", sz, math.Max(100, seg.feed))
 				} else if math.Abs(sz-curZ) > 0.005 {
-					fmt.Fprintf(&sb, "G1 Z%.3f F%.1f\n", sz, math.Max(100, seg.FeedMMPerMin))
+					fmt.Fprintf(&sb, "G1 Z%.3f F%.1f\n", sz, math.Max(100, seg.feed))
 				}
-				fmt.Fprintf(&sb, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", ex, ey, ez, math.Max(100, seg.FeedMMPerMin))
+				fmt.Fprintf(&sb, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", ex, ey, ez, math.Max(100, seg.feed))
 				curX, curY, curZ = ex, ey, ez
 			}
 
@@ -179,60 +234,61 @@ func ApplyBacklash(nc string, cfg BacklashConfig) (string, error) {
 		return nc, nil
 	}
 	var out strings.Builder
+	out.Grow(len(nc))
 	absMode := true
 	motion := 0
 	curX, curY, curZ := 0.0, 0.0, 0.0
 	dirX, dirY, dirZ := 1, 1, 1
 
-	for _, rawLine := range strings.Split(nc, "\n") {
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "(") || strings.HasPrefix(trimmed, ";") || strings.HasPrefix(trimmed, "%") {
+	scanner := bufio.NewScanner(strings.NewReader(nc))
+	words := make([]word, 0, 12)
+	numBuf := make([]byte, 0, 32)
+	for scanner.Scan() {
+		rawLine := scanner.Text()
+		trimmed, err := stripComments(rawLine)
+		if err != nil || trimmed == "" || trimmed == "%" {
 			out.WriteString(rawLine)
 			out.WriteByte('\n')
 			continue
 		}
 
-		tokens := strings.Fields(strings.ToUpper(trimmed))
+		words, err = tokenizeWordsInto(trimmed, words[:0])
+		if err != nil {
+			out.WriteString(rawLine)
+			out.WriteByte('\n')
+			continue
+		}
 		var hasX, hasY, hasZ, hasF, hasNonMotion bool
 		var xV, yV, zV, fV float64
-		var others []string
+		var otherG int
+		hasOtherG := false
 
-		for _, tok := range tokens {
-			if len(tok) < 2 {
-				continue
-			}
-			val, err := strconv.ParseFloat(tok[1:], 64)
-			if err != nil {
-				hasNonMotion = true
-				others = append(others, tok)
-				continue
-			}
-			switch tok[0] {
+		for _, w := range words {
+			switch w.letter {
 			case 'G':
-				g := int(math.Round(val))
+				g := int(math.Round(w.value))
 				switch g {
 				case 0, 1:
 					motion = g
 				case 90:
 					absMode = true
-					others = append(others, tok)
+					hasOtherG, otherG = true, g
 				case 91:
 					absMode = false
-					others = append(others, tok)
+					hasOtherG, otherG = true, g
 				default:
-					others = append(others, tok)
+					hasNonMotion = true
 				}
 			case 'X':
-				hasX, xV = true, val
+				hasX, xV = true, w.value
 			case 'Y':
-				hasY, yV = true, val
+				hasY, yV = true, w.value
 			case 'Z':
-				hasZ, zV = true, val
+				hasZ, zV = true, w.value
 			case 'F':
-				hasF, fV = true, val
+				hasF, fV = true, w.value
 			default:
 				hasNonMotion = true
-				others = append(others, tok)
 			}
 		}
 
@@ -280,25 +336,35 @@ func ApplyBacklash(nc string, cfg BacklashConfig) (string, error) {
 			cz -= cfg.ZMM
 		}
 
-		var line strings.Builder
-		if len(others) > 0 {
-			line.WriteString(strings.Join(others, " "))
-			line.WriteByte(' ')
+		if hasOtherG {
+			out.WriteByte('G')
+			numBuf = strconv.AppendInt(numBuf[:0], int64(otherG), 10)
+			out.Write(numBuf)
+			out.WriteByte(' ')
 		}
-		fmt.Fprintf(&line, "G%d", motion)
+		out.WriteByte('G')
+		numBuf = strconv.AppendInt(numBuf[:0], int64(motion), 10)
+		out.Write(numBuf)
 		if hasX {
-			fmt.Fprintf(&line, " X%.3f", cx)
+			out.WriteString(" X")
+			numBuf = strconv.AppendFloat(numBuf[:0], cx, 'f', 3, 64)
+			out.Write(numBuf)
 		}
 		if hasY {
-			fmt.Fprintf(&line, " Y%.3f", cy)
+			out.WriteString(" Y")
+			numBuf = strconv.AppendFloat(numBuf[:0], cy, 'f', 3, 64)
+			out.Write(numBuf)
 		}
 		if hasZ {
-			fmt.Fprintf(&line, " Z%.3f", cz)
+			out.WriteString(" Z")
+			numBuf = strconv.AppendFloat(numBuf[:0], cz, 'f', 3, 64)
+			out.Write(numBuf)
 		}
 		if hasF {
-			fmt.Fprintf(&line, " F%.1f", fV)
+			out.WriteString(" F")
+			numBuf = strconv.AppendFloat(numBuf[:0], fV, 'f', 1, 64)
+			out.Write(numBuf)
 		}
-		out.WriteString(line.String())
 		out.WriteByte('\n')
 
 		curX, curY, curZ = nx, ny, nz

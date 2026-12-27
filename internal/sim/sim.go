@@ -1,6 +1,7 @@
 package sim
 
 import (
+	"context"
 	"fmt"
 	"math"
 
@@ -90,6 +91,11 @@ func Simulate(prog gcode.Program, stock Stock, toolRadiusMM float64) (*Result, e
 
 // SimulateWithTool executes prog against stock using the specified tool geometry and checks for gouge & breakage risks.
 func SimulateWithTool(prog gcode.Program, stock Stock, tool ToolProfile) (*Result, error) {
+	return SimulateWithToolContext(context.Background(), prog, stock, tool)
+}
+
+// SimulateWithToolContext executes prog against stock and aborts early if ctx is cancelled.
+func SimulateWithToolContext(ctx context.Context, prog gcode.Program, stock Stock, tool ToolProfile) (*Result, error) {
 	if stock.WidthX <= 0 || stock.DepthY <= 0 || stock.HeightZ <= 0 {
 		return nil, fmt.Errorf("stock dimensions must be positive, got %+v", stock)
 	}
@@ -126,7 +132,10 @@ func SimulateWithTool(prog gcode.Program, stock Stock, tool ToolProfile) (*Resul
 	gougedLines := make(map[int]bool)
 	breakageLines := make(map[int]bool)
 
-	for _, seg := range prog.Segments {
+	for i, seg := range prog.Segments {
+		if i&255 == 0 && ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 		if seg.Type == gcode.SegToolChange || seg.Type == gcode.SegDwell {
 			continue
 		}
@@ -165,7 +174,7 @@ func SimulateWithTool(prog gcode.Program, stock Stock, tool ToolProfile) (*Resul
 		}
 
 		for i := 0; i+1 < len(pts); i++ {
-			carveSegment(res, pts[i], pts[i+1], tool, &gougedLines, &breakageLines, seg.LineNumber)
+			carveSegment(res, pts[i], pts[i+1], tool, gougedLines, breakageLines, seg.LineNumber)
 		}
 	}
 
@@ -204,9 +213,11 @@ func cutterOffsetAtRadius(d, toolR float64, tool ToolProfile) (float64, bool) {
 	}
 }
 
-func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, breakage *map[int]bool, lineNum int) {
+func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, breakage map[int]bool, lineNum int) {
 	toolR := tool.DiameterMM * 0.5
-	stepLen := math.Max(0.25, res.Stock.ResolutionMM*0.5)
+	rSq := toolR * toolR
+	resMM := res.Stock.ResolutionMM
+	stepLen := math.Max(0.25, resMM*0.5)
 	dist := a.Distance3D(b)
 	dxy := math.Hypot(b.X-a.X, b.Y-a.Y)
 	steps := int(math.Ceil(dist / stepLen))
@@ -214,7 +225,20 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 		steps = 1
 	}
 
-	rCells := int(math.Ceil(toolR / res.Stock.ResolutionMM))
+	rCells := int(math.Ceil(toolR / resMM))
+	var vbitInvTan float64
+	if tool.Type == "vbit" {
+		angle := tool.AngleDeg
+		if angle <= 0 || angle >= 179 {
+			angle = 60
+		}
+		vbitInvTan = 1.0 / math.Tan((angle*0.5)*math.Pi/180.0)
+	}
+	var ux, uy float64
+	lateral := dxy > 0.05
+	if lateral {
+		ux, uy = (b.X-a.X)/dxy, (b.Y-a.Y)/dxy
+	}
 
 	for s := 0; s <= steps; s++ {
 		t := float64(s) / float64(steps)
@@ -225,8 +249,8 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 		if z >= 0 {
 			continue
 		}
-		if z < -res.Stock.HeightZ && !(*gouged)[lineNum] {
-			(*gouged)[lineNum] = true
+		if z < -res.Stock.HeightZ && !gouged[lineNum] {
+			gouged[lineNum] = true
 			res.GougeWarnings = append(res.GougeWarnings, GougeWarning{
 				LineNumber: lineNum,
 				DepthZ:     z,
@@ -235,25 +259,24 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 		}
 
 		// Tool breakage checks against actual remaining material at tool center (plunge) or leading edge (lateral)
-		checkX, checkY := x, y
-		if dxy > 0.05 {
-			ux, uy := (b.X-a.X)/dxy, (b.Y-a.Y)/dxy
-			checkX = x + ux*toolR*0.85
-			checkY = y + uy*toolR*0.85
-		}
-		curH := res.HeightAt(checkX, checkY)
-		targetRem := math.Max(0, res.Stock.HeightZ+z)
-		engagedDepth := curH - targetRem
-		if !(*breakage)[lineNum] {
+		if !breakage[lineNum] {
+			checkX, checkY := x, y
+			if lateral {
+				checkX = x + ux*toolR*0.85
+				checkY = y + uy*toolR*0.85
+			}
+			curH := res.HeightAt(checkX, checkY)
+			targetRem := math.Max(0, res.Stock.HeightZ+z)
+			engagedDepth := curH - targetRem
 			if tool.FluteLengthMM > 0 && engagedDepth > tool.FluteLengthMM+0.05 {
-				(*breakage)[lineNum] = true
+				breakage[lineNum] = true
 				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
 					LineNumber: lineNum,
 					DepthZ:     z,
 					Message:    fmt.Sprintf("line %d: cut depth %.2fmm exceeds flute length %.2fmm (shank collision/breakage risk)", lineNum, engagedDepth, tool.FluteLengthMM),
 				})
-			} else if dxy > 0.05 && tool.DiameterMM > 0 && engagedDepth > tool.DiameterMM+0.05 {
-				(*breakage)[lineNum] = true
+			} else if lateral && tool.DiameterMM > 0 && engagedDepth > tool.DiameterMM+0.05 {
+				breakage[lineNum] = true
 				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
 					LineNumber: lineNum,
 					DepthZ:     z,
@@ -262,28 +285,40 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 			}
 		}
 
-		cx := int(math.Round(x / res.Stock.ResolutionMM))
-		cy := int(math.Round(y / res.Stock.ResolutionMM))
+		cx := int(math.Round(x / resMM))
+		cy := int(math.Round(y / resMM))
 
 		for dy := -rCells; dy <= rCells; dy++ {
 			row := cy + dy
 			if row < 0 || row >= res.Rows {
 				continue
 			}
-			wy := float64(row) * res.Stock.ResolutionMM
+			wy := float64(row) * resMM
+			ddy := wy - y
+			ddySq := ddy * ddy
+			if ddySq > rSq {
+				continue
+			}
+			rowOff := row * res.Cols
 			for dx := -rCells; dx <= rCells; dx++ {
 				col := cx + dx
 				if col < 0 || col >= res.Cols {
 					continue
 				}
-				wx := float64(col) * res.Stock.ResolutionMM
-				d := math.Hypot(wx-x, wy-y)
-				dzOff, inside := cutterOffsetAtRadius(d, toolR, tool)
-				if !inside {
+				ddx := float64(col)*resMM - x
+				dSq := ddx*ddx + ddySq
+				if dSq > rSq {
 					continue
 				}
+				var dzOff float64
+				switch tool.Type {
+				case "ball":
+					dzOff = toolR - math.Sqrt(math.Max(0, rSq-dSq))
+				case "vbit":
+					dzOff = math.Sqrt(dSq) * vbitInvTan
+				}
 				remaining := float32(math.Max(0, res.Stock.HeightZ+z+dzOff))
-				idx := row*res.Cols + col
+				idx := rowOff + col
 				if remaining < res.Heights[idx] {
 					res.Heights[idx] = remaining
 				}

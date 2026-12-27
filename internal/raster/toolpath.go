@@ -1,9 +1,12 @@
 package raster
 
 import (
+	"context"
 	"fmt"
 	"math"
+	"runtime"
 	"strings"
+	"sync"
 )
 
 // ToolConfig defines cutter parameters for raster roughing or finishing.
@@ -34,6 +37,11 @@ type point3D struct {
 
 // GenerateGCode emits GRBL/grblHAL G-code for optional roughing and ball-nose finishing passes.
 func GenerateGCode(hm *HeightMap, cfg JobConfig) (string, error) {
+	return GenerateGCodeContext(context.Background(), hm, cfg)
+}
+
+// GenerateGCodeContext emits GRBL/grblHAL G-code and aborts early if ctx is cancelled.
+func GenerateGCodeContext(ctx context.Context, hm *HeightMap, cfg JobConfig) (string, error) {
 	if hm == nil {
 		return "", fmt.Errorf("heightmap is required")
 	}
@@ -45,6 +53,7 @@ func GenerateGCode(hm *HeightMap, cfg JobConfig) (string, error) {
 	}
 
 	var b strings.Builder
+	b.Grow(64 * 1024)
 	b.WriteString("G21 G90 G17\n")
 	fmt.Fprintf(&b, "G0 Z%.3f\n", cfg.SafeZ)
 
@@ -52,17 +61,21 @@ func GenerateGCode(hm *HeightMap, cfg JobConfig) (string, error) {
 		if cfg.RoughTool.DiameterMM <= 0 || cfg.RoughTool.StepdownMM <= 0 || cfg.RoughTool.StepoverMM <= 0 {
 			return "", fmt.Errorf("roughTool diameterMm, stepdownMm, and stepoverMm must be positive")
 		}
-		emitRoughPass(&b, hm, cfg)
+		if err := emitRoughPass(ctx, &b, hm, cfg); err != nil {
+			return "", err
+		}
 	}
 
-	emitFinishPass(&b, hm, cfg)
+	if err := emitFinishPass(ctx, &b, hm, cfg); err != nil {
+		return "", err
+	}
 
 	fmt.Fprintf(&b, "G0 Z%.3f\n", cfg.SafeZ)
 	b.WriteString("M5\nM30\n")
 	return b.String(), nil
 }
 
-func emitRoughPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
+func emitRoughPass(ctx context.Context, b *strings.Builder, hm *HeightMap, cfg JobConfig) error {
 	t := cfg.RoughTool
 	fmt.Fprintf(b, "T%d M6\n", t.Number)
 	if t.SpindleRPM > 0 {
@@ -73,6 +86,9 @@ func emitRoughPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 	sampleStepX := math.Max(0.5, t.StepoverMM*0.5)
 
 	for d := t.StepdownMM; d <= cfg.MaxDepthMM+1e-6; d += t.StepdownMM {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		layerZ := -math.Min(d, cfg.MaxDepthMM)
 		dir := 1
 		for y := 0.0; y <= hm.HeightMM+1e-6; y += t.StepoverMM {
@@ -109,9 +125,34 @@ func emitRoughPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 			dir = -dir
 		}
 	}
+	return nil
 }
 
-func emitFinishPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
+type ballNoseOffset struct {
+	dx, dy, sphereDrop float64
+}
+
+func buildBallNoseOffsets(toolR float64) []ballNoseOffset {
+	if toolR <= 0.1 {
+		return nil
+	}
+	offsets := make([]ballNoseOffset, 0, 16)
+	for _, rFrac := range []float64{0.5, 1.0} {
+		r := toolR * rFrac
+		sphereDrop := toolR - math.Sqrt(math.Max(0, toolR*toolR-r*r))
+		for k := 0; k < 8; k++ {
+			ang := float64(k) * math.Pi / 4.0
+			offsets = append(offsets, ballNoseOffset{
+				dx:         r * math.Cos(ang),
+				dy:         r * math.Sin(ang),
+				sphereDrop: sphereDrop,
+			})
+		}
+	}
+	return offsets
+}
+
+func emitFinishPass(ctx context.Context, b *strings.Builder, hm *HeightMap, cfg JobConfig) error {
 	t := cfg.FinishTool
 	fmt.Fprintf(b, "T%d M6\n", t.Number)
 	if t.SpindleRPM > 0 {
@@ -120,6 +161,7 @@ func emitFinishPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 
 	stepX := math.Max(0.25, t.StepoverMM)
 	toolR := t.DiameterMM * 0.5
+	offsets := buildBallNoseOffsets(toolR)
 
 	var passDepths []float64
 	if cfg.RoughTool == nil && t.StepdownMM > 0 && t.StepdownMM < cfg.MaxDepthMM-1e-6 {
@@ -129,24 +171,61 @@ func emitFinishPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 	}
 	passDepths = append(passDepths, cfg.MaxDepthMM)
 
+	var yVals []float64
+	for y := 0.0; y <= hm.HeightMM+1e-6; y += t.StepoverMM {
+		yVals = append(yVals, math.Min(y, hm.HeightMM))
+	}
+	stepsX := int(math.Ceil(hm.WidthMM/stepX)) + 1
+
 	for _, maxPassD := range passDepths {
-		dir := 1
-		started := false
-		for y := 0.0; y <= hm.HeightMM+1e-6; y += t.StepoverMM {
-			yy := math.Min(y, hm.HeightMM)
-			var rowPts []point3D
-
-			stepsX := int(math.Ceil(hm.WidthMM/stepX)) + 1
-			for i := 0; i < stepsX; i++ {
-				xx := math.Min(float64(i)*stepX, hm.WidthMM)
-				if dir < 0 {
-					xx = hm.WidthMM - xx
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		rowsPruned := make([][]point3D, len(yVals))
+		workers := runtime.GOMAXPROCS(0)
+		if workers > len(yVals) {
+			workers = len(yVals)
+		}
+		if workers < 1 {
+			workers = 1
+		}
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			startRow := w * len(yVals) / workers
+			endRow := (w + 1) * len(yVals) / workers
+			go func(start, end int) {
+				defer wg.Done()
+				rowPts := make([]point3D, 0, stepsX)
+				for rowIdx := start; rowIdx < end; rowIdx++ {
+					if ctx.Err() != nil {
+						return
+					}
+					yy := yVals[rowIdx]
+					dir := 1
+					if rowIdx%2 == 1 {
+						dir = -1
+					}
+					rowPts = rowPts[:0]
+					for i := 0; i < stepsX; i++ {
+						xx := math.Min(float64(i)*stepX, hm.WidthMM)
+						if dir < 0 {
+							xx = hm.WidthMM - xx
+						}
+						z := math.Max(sampleBallNoseZFast(hm, xx, yy, offsets, cfg.MaxDepthMM), -maxPassD)
+						rowPts = append(rowPts, point3D{x: xx, y: yy, z: z})
+					}
+					rowsPruned[rowIdx] = pruneCollinearZ(rowPts, 0.01)
 				}
-				z := math.Max(sampleBallNoseZ(hm, xx, yy, toolR, cfg.MaxDepthMM), -maxPassD)
-				rowPts = append(rowPts, point3D{x: xx, y: yy, z: z})
-			}
+			}(startRow, endRow)
+		}
+		wg.Wait()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 
-			pruned := pruneCollinearZ(rowPts, 0.01)
+		started := false
+		for _, pruned := range rowsPruned {
 			if len(pruned) == 0 {
 				continue
 			}
@@ -161,34 +240,25 @@ func emitFinishPass(b *strings.Builder, hm *HeightMap, cfg JobConfig) {
 			for _, pt := range pruned[1:] {
 				fmt.Fprintf(b, "G1 X%.3f Y%.3f Z%.3f F%.1f\n", pt.x+cfg.OffsetXMM, pt.y+cfg.OffsetYMM, pt.z, t.FeedMMMin)
 			}
-			dir = -dir
 		}
 	}
+	return nil
 }
 
-// sampleBallNoseZ computes the highest Z the ball-nose tip can reach at (x, y)
-// without gouging neighboring relief points within toolR.
-func sampleBallNoseZ(hm *HeightMap, x, y, toolR, maxDepth float64) float64 {
+// sampleBallNoseZFast computes the highest Z the ball-nose tip can reach at (x, y)
+// without gouging neighboring relief points using precomputed perimeter offsets.
+func sampleBallNoseZFast(hm *HeightMap, x, y float64, offsets []ballNoseOffset, maxDepth float64) float64 {
 	bestZ := (hm.SampleNormalized(x, y) - 1.0) * maxDepth
-	if toolR <= 0.1 {
-		return bestZ
-	}
-	// Sample 8 perimeter points at 0.5*toolR and 1.0*toolR to prevent side-wall gouging.
-	for _, rFrac := range []float64{0.5, 1.0} {
-		r := toolR * rFrac
-		sphereDrop := toolR - math.Sqrt(math.Max(0, toolR*toolR-r*r))
-		for k := 0; k < 8; k++ {
-			ang := float64(k) * math.Pi / 4.0
-			sx := x + r*math.Cos(ang)
-			sy := y + r*math.Sin(ang)
-			if sx < 0 || sx > hm.WidthMM || sy < 0 || sy > hm.HeightMM {
-				continue
-			}
-			surfZ := (hm.SampleNormalized(sx, sy) - 1.0) * maxDepth
-			tipZ := surfZ - sphereDrop
-			if tipZ > bestZ {
-				bestZ = tipZ
-			}
+	for _, off := range offsets {
+		sx := x + off.dx
+		sy := y + off.dy
+		if sx < 0 || sx > hm.WidthMM || sy < 0 || sy > hm.HeightMM {
+			continue
+		}
+		surfZ := (hm.SampleNormalized(sx, sy) - 1.0) * maxDepth
+		tipZ := surfZ - off.sphereDrop
+		if tipZ > bestZ {
+			bestZ = tipZ
 		}
 	}
 	return math.Max(-maxDepth, math.Min(0, bestZ))

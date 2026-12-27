@@ -307,26 +307,82 @@ func discretizeArc(cx, cy, r, startDeg, endDeg, tol float64) []clipper2.Point {
 }
 
 func joinAndDedupeSegments(raw []dxfSegment, tol float64, shapeIdx *int) []VectorShape {
-	deduped := make([]dxfSegment, 0, len(raw))
-	for _, s := range raw {
-		dup := false
-		for _, k := range deduped {
-			if s.layer != k.layer {
-				continue
-			}
-			sameDir := dist(s.a, k.a) <= tol && dist(s.b, k.b) <= tol
-			revDir := dist(s.a, k.b) <= tol && dist(s.b, k.a) <= tol
-			if sameDir || revDir {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			deduped = append(deduped, s)
+	cellSize := math.Max(tol, 1e-4)
+	type cellKey struct {
+		layer string
+		cx    int64
+		cy    int64
+	}
+	cellOf := func(layer string, p clipper2.Point) cellKey {
+		return cellKey{
+			layer: layer,
+			cx:    int64(math.Round(p.X / cellSize)),
+			cy:    int64(math.Round(p.Y / cellSize)),
 		}
 	}
 
+	dedupGrid := make(map[cellKey][]int, len(raw))
+	deduped := make([]dxfSegment, 0, len(raw))
+	for _, s := range raw {
+		ck := cellOf(s.layer, s.a)
+		dup := false
+		for dx := int64(-1); dx <= 1 && !dup; dx++ {
+			for dy := int64(-1); dy <= 1 && !dup; dy++ {
+				for _, idx := range dedupGrid[cellKey{ck.layer, ck.cx + dx, ck.cy + dy}] {
+					k := deduped[idx]
+					sameDir := dist(s.a, k.a) <= tol && dist(s.b, k.b) <= tol
+					revDir := dist(s.a, k.b) <= tol && dist(s.b, k.a) <= tol
+					if sameDir || revDir {
+						dup = true
+						break
+					}
+				}
+			}
+		}
+		if !dup {
+			idx := len(deduped)
+			deduped = append(deduped, s)
+			dedupGrid[ck] = append(dedupGrid[ck], idx)
+			if bk := cellOf(s.layer, s.b); bk != ck {
+				dedupGrid[bk] = append(dedupGrid[bk], idx)
+			}
+		}
+	}
+
+	type epRef struct {
+		segIdx int
+		isEndB bool
+	}
+	epGrid := make(map[cellKey][]epRef, len(deduped)*2)
+	for i, s := range deduped {
+		ka := cellOf(s.layer, s.a)
+		kb := cellOf(s.layer, s.b)
+		epGrid[ka] = append(epGrid[ka], epRef{segIdx: i, isEndB: false})
+		epGrid[kb] = append(epGrid[kb], epRef{segIdx: i, isEndB: true})
+	}
+
 	used := make([]bool, len(deduped))
+	findMatch := func(layer string, tip clipper2.Point) (int, clipper2.Point, bool) {
+		ck := cellOf(layer, tip)
+		for dx := int64(-1); dx <= 1; dx++ {
+			for dy := int64(-1); dy <= 1; dy++ {
+				for _, ref := range epGrid[cellKey{ck.layer, ck.cx + dx, ck.cy + dy}] {
+					if used[ref.segIdx] {
+						continue
+					}
+					s := deduped[ref.segIdx]
+					if !ref.isEndB && dist(tip, s.a) <= tol {
+						return ref.segIdx, s.b, true
+					}
+					if ref.isEndB && dist(tip, s.b) <= tol {
+						return ref.segIdx, s.a, true
+					}
+				}
+			}
+		}
+		return 0, clipper2.Point{}, false
+	}
+
 	var out []VectorShape
 	for i := range deduped {
 		if used[i] {
@@ -334,37 +390,34 @@ func joinAndDedupeSegments(raw []dxfSegment, tol float64, shapeIdx *int) []Vecto
 		}
 		used[i] = true
 		layer := deduped[i].layer
-		chain := []clipper2.Point{deduped[i].a, deduped[i].b}
-
-		extended := true
-		for extended {
-			extended = false
-			head := chain[0]
-			tail := chain[len(chain)-1]
-			for j := range deduped {
-				if used[j] || deduped[j].layer != layer {
-					continue
-				}
-				s := deduped[j]
-				switch {
-				case dist(tail, s.a) <= tol:
-					chain = append(chain, s.b)
-					used[j], extended = true, true
-				case dist(tail, s.b) <= tol:
-					chain = append(chain, s.a)
-					used[j], extended = true, true
-				case dist(head, s.b) <= tol:
-					chain = append([]clipper2.Point{s.a}, chain...)
-					used[j], extended = true, true
-				case dist(head, s.a) <= tol:
-					chain = append([]clipper2.Point{s.b}, chain...)
-					used[j], extended = true, true
-				}
-				if extended {
-					break
-				}
+		// Grow forward from b and backward from a, then combine without O(K^2) prepends.
+		forward := []clipper2.Point{deduped[i].a, deduped[i].b}
+		for {
+			tail := forward[len(forward)-1]
+			j, nextPt, ok := findMatch(layer, tail)
+			if !ok {
+				break
 			}
+			used[j] = true
+			forward = append(forward, nextPt)
 		}
+		var backward []clipper2.Point
+		head := forward[0]
+		for {
+			j, prevPt, ok := findMatch(layer, head)
+			if !ok {
+				break
+			}
+			used[j] = true
+			backward = append(backward, prevPt)
+			head = prevPt
+		}
+
+		chain := make([]clipper2.Point, 0, len(backward)+len(forward))
+		for k := len(backward) - 1; k >= 0; k-- {
+			chain = append(chain, backward[k])
+		}
+		chain = append(chain, forward...)
 
 		closed := len(chain) >= 3 && dist(chain[0], chain[len(chain)-1]) <= tol
 		if closed {

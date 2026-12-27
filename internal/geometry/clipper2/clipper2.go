@@ -133,36 +133,53 @@ func toCPaths(paths []Path, scale float64) (C.c2_paths, func()) {
 	if len(paths) == 0 {
 		return C.c2_paths{}, func() {}
 	}
+	totalPts := 0
+	for _, p := range paths {
+		totalPts += len(p)
+	}
 	cPathArr := (*C.c2_path)(C.calloc(C.size_t(len(paths)), C.size_t(unsafe.Sizeof(C.c2_path{}))))
-	cPathSlice := unsafe.Slice(cPathArr, len(paths))
+	if cPathArr == nil {
+		return C.c2_paths{}, func() {}
+	}
+	var flatPts *C.c2_point
+	if totalPts > 0 {
+		flatPts = (*C.c2_point)(C.malloc(C.size_t(totalPts) * C.size_t(unsafe.Sizeof(C.c2_point{}))))
+		if flatPts == nil {
+			C.free(unsafe.Pointer(cPathArr))
+			return C.c2_paths{}, func() {}
+		}
+	}
 
-	var ptPtrs []unsafe.Pointer
+	cPathSlice := unsafe.Slice(cPathArr, len(paths))
+	var flatSlice []C.c2_point
+	if totalPts > 0 {
+		flatSlice = unsafe.Slice(flatPts, totalPts)
+	}
+	offset := 0
 	for i, p := range paths {
 		if len(p) == 0 {
 			continue
 		}
-		pts := (*C.c2_point)(C.malloc(C.size_t(len(p)) * C.size_t(unsafe.Sizeof(C.c2_point{}))))
-		ptPtrs = append(ptPtrs, unsafe.Pointer(pts))
-		ptSlice := unsafe.Slice(pts, len(p))
 		for j, pt := range p {
-			ptSlice[j] = C.c2_point{
+			flatSlice[offset+j] = C.c2_point{
 				x: C.int64_t(math.Round(pt.X * scale)),
 				y: C.int64_t(math.Round(pt.Y * scale)),
 			}
 		}
 		cPathSlice[i] = C.c2_path{
-			points: pts,
+			points: &flatSlice[offset],
 			len:    C.size_t(len(p)),
 		}
+		offset += len(p)
 	}
 
 	cleanup := func() {
-		for _, ptr := range ptPtrs {
-			C.free(ptr)
+		if flatPts != nil {
+			C.free(unsafe.Pointer(flatPts))
 		}
 		C.free(unsafe.Pointer(cPathArr))
 	}
-	return C.c2_paths{paths: cPathArr, len: C.size_t(len(paths))}, cleanup
+	return C.c2_paths{paths: cPathArr, len: C.size_t(len(paths)), flat_points: flatPts}, cleanup
 }
 
 func fromCPaths(in C.c2_paths, scale float64) []Path {

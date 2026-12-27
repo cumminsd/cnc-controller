@@ -1108,9 +1108,9 @@ function setDisabled(id: string, disabled: boolean): void {
 }
 
 function updateControlStates(): void {
-  const designGcode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value.trim();
-  const simGcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value.trim();
-  const runGcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.trim();
+  const designGcode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value.length > 0;
+  const simGcode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value.length > 0;
+  const runGcode = (document.getElementById('run-gcode') as HTMLTextAreaElement).value.length > 0;
 
   // Design / CAM
   const kind = typeof activeProject === 'function' ? activeProject()?.sourceKind ?? 'none' : 'none';
@@ -1222,6 +1222,10 @@ function updateControlStates(): void {
 
 function setMode(mode: 'design' | 'sim' | 'run' | 'tools' | 'config'): void {
   workspaceEl.setAttribute('data-mode', mode);
+  if ((mode === 'design' || mode === 'sim') && typeof projects !== 'undefined') {
+    const p = activeProject();
+    if (p) p.viewMode = mode;
+  }
   const topbarMode = mode === 'sim' ? 'design' : mode;
   document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
     btn.classList.toggle('active', btn.dataset.mode === topbarMode);
@@ -1230,12 +1234,20 @@ function setMode(mode: 'design' | 'sim' | 'run' | 'tools' | 'config'): void {
     const allowed = (el.dataset.modes || '').split(/\s+/);
     el.classList.toggle('hidden-in-mode', !allowed.includes(mode));
   });
+  if (mode === 'design') designViewport.requestRender();
+  else if (mode === 'sim') simViewport.requestRender();
+  else if (mode === 'run') runViewport.requestRender();
+  else if (mode === 'tools') toolsViewport.requestRender();
   updateControlStates();
 }
 
 document.querySelectorAll<HTMLButtonElement>('.tab-btn[data-mode]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const m = (btn.dataset.mode as 'design' | 'sim' | 'run' | 'tools' | 'config') || 'design';
+    if (m === 'design') {
+      setMode(activeProject()?.viewMode || 'design');
+      return;
+    }
     setMode(m);
   });
 });
@@ -1263,20 +1275,17 @@ function notify(msg: string, kind: ToastKind = 'info'): void {
 
   const closeBtn = document.createElement('button');
   closeBtn.className = 'toast-close';
-  closeBtn.textContent = '✕';
-  closeBtn.title = 'Dismiss';
+  closeBtn.textContent = 'OK';
+  closeBtn.title = 'Acknowledge and dismiss';
   const dismiss = () => toast.remove();
   closeBtn.addEventListener('click', dismiss);
 
   toast.append(icon, text, closeBtn);
   container.appendChild(toast);
 
-  while (container.children.length > 5) {
+  while (container.children.length > 8) {
     container.firstElementChild?.remove();
   }
-
-  const timeoutMs = kind === 'error' ? 9000 : kind === 'warn' ? 6500 : 4000;
-  window.setTimeout(dismiss, timeoutMs);
 }
 
 let busyDepth = 0;
@@ -1286,6 +1295,10 @@ async function withBusy<T>(label: string, fn: () => Promise<T>): Promise<T> {
   busyDepth++;
   if (msgEl) msgEl.textContent = label;
   overlay?.classList.add('open');
+  if (busyDepth === 1) {
+    // Allow the browser to paint the busy overlay before heavy sync/async work starts.
+    await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  }
   try {
     return await fn();
   } finally {
@@ -1377,6 +1390,15 @@ function formatDuration(sec: number): string {
   const pad = (n: number) => String(n).padStart(2, '0');
   if (h > 0) return `${h}h ${pad(m)}m ${pad(s)}s`;
   return `${m}m ${pad(s)}s`;
+}
+
+function countLines(s: string): number {
+  if (!s) return 0;
+  let n = 1;
+  for (let i = 0; i < s.length; i++) {
+    if (s.charCodeAt(i) === 10) n++;
+  }
+  return n;
 }
 
 function getSimSpeedPct(): number {
@@ -1782,7 +1804,7 @@ document.getElementById('btn-recover')!.addEventListener('click', async () => {
 
 async function loadRunGCode(gcode: string): Promise<void> {
   (document.getElementById('run-gcode') as HTMLTextAreaElement).value = gcode;
-  runTotalLines = gcode.split('\n').length;
+  runTotalLines = countLines(gcode);
   runStreamedLines = 0;
   document.getElementById('run-progress-text')!.textContent = 'Idle (0%)';
   (document.getElementById('run-progress-bar') as HTMLProgressElement).value = 0;
@@ -2044,14 +2066,14 @@ async function handleLoadedSimGCode(name: string, text: string): Promise<void> {
   (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = text;
   simInUse = true;
   simDirty = true;
-  log(`Loaded Simulate G-code: ${name} (${text.split('\n').length} lines)`);
+  log(`Loaded Simulate G-code: ${name} (${countLines(text)} lines)`);
   await inspectGCodeMetadata(text);
   await parseAndSimulate(false);
 }
 
 async function handleLoadedRunGCode(name: string, text: string): Promise<void> {
   runInUse = true;
-  log(`Loaded Run G-code: ${name} (${text.split('\n').length} lines)`);
+  log(`Loaded Run G-code: ${name} (${countLines(text)} lines)`);
   await loadRunGCode(text);
 }
 
@@ -3838,7 +3860,7 @@ async function generateVectorToolpath(): Promise<void> {
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     applyDesignSimulation(res.simulation, 'Toolpath Ready');
-    log(`Generated ${res.gcode.split('\n').length} lines of G-code`);
+    log(`Generated ${countLines(res.gcode)} lines of G-code`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
@@ -3909,7 +3931,7 @@ async function generateRasterToolpath(): Promise<void> {
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     applyDesignSimulation(res.simulation, 'Relief Ready');
-    log(`Generated ${res.gcode.split('\n').length} lines of relief G-code`);
+    log(`Generated ${countLines(res.gcode)} lines of relief G-code`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
@@ -3979,7 +4001,7 @@ document.getElementById('btn-wiz-surf-gen')!.addEventListener('click', async () 
     toolsViewport.renderSimulation(res.simulation);
     document.getElementById('tools-summary')!.textContent = `Surfacing ${w}x${h}mm | Est: ${formatDuration(res.simulation?.totalDurationSec ?? 0)}`;
     document.getElementById('tools-overlay')!.textContent = 'Surfacing Pass Ready';
-    log(`Generated wasteboard surfacing pass (${res.gcode.split('\n').length} lines)`);
+    log(`Generated wasteboard surfacing pass (${countLines(res.gcode)} lines)`);
   } catch (err) {
     log(`Surfacing wizard error: ${(err as Error).message}`);
   }
@@ -4231,7 +4253,7 @@ async function generateMeshToolpath(): Promise<void> {
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     applyDesignSimulation(res.simulation, '3D Toolpath Ready');
-    log(`Generated ${res.gcode.split('\n').length} lines of 3D mesh G-code`);
+    log(`Generated ${countLines(res.gcode)} lines of 3D mesh G-code`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
@@ -4421,7 +4443,7 @@ document.getElementById('btn-rot-gen')!.addEventListener('click', async () => {
     toolsViewport.renderSimulation(res.simulation);
     document.getElementById('tools-summary')!.textContent = `G93 Rotary Surfacing | Est: ${formatDuration(res.simulation?.totalDurationSec ?? 0)}`;
     document.getElementById('tools-overlay')!.textContent = 'Rotary Surfacing Ready';
-    log(`Generated G93 rotary surfacing (${res.gcode.split('\n').length} lines)`);
+    log(`Generated G93 rotary surfacing (${countLines(res.gcode)} lines)`);
   } catch (err) {
     log(`Rotary surfacing error: ${(err as Error).message}`);
   }
@@ -4524,6 +4546,7 @@ interface ProjectWorkspace {
   params: Record<string, any>;
   designGCode: string;
   simGCode: string;
+  viewMode?: 'design' | 'sim';
   designSim?: SimResult | null;
   designSummary?: string;
   designBoundsBadge?: string;
@@ -4558,6 +4581,7 @@ function makeDefaultProject(name = 'Untitled 1'): ProjectWorkspace {
     params: {},
     designGCode: '',
     simGCode: '',
+    viewMode: 'design',
   };
 }
 
@@ -4805,6 +4829,8 @@ function activateProject(id: string, skipSave = false): void {
       document.getElementById('sim-preflight')!.textContent = 'Run Parse & Simulate to inspect bounds and gouge checks.';
     }
   }
+  const targetView = p.viewMode || 'design';
+  setMode(targetView);
   renderProjectTabs();
   updateControlStates();
 }
@@ -5061,23 +5087,25 @@ async function applyOpenedProjectToTab(opened: ProjectWorkspace): Promise<void> 
 }
 
 async function loadOpenedProject(proj: any): Promise<void> {
-  saveActiveProjectFromUI();
-  const opened = buildProjectWorkspace(proj);
-  const replaceBlank =
-    projects.length === 1 &&
-    !projects[0].dirty &&
-    !projects[0].filePath &&
-    projects[0].sourceKind === 'none' &&
-    !projects[0].designGCode.trim() &&
-    !projects[0].simGCode.trim();
-  if (replaceBlank) {
-    projects[0] = opened;
-    activeProjectId = '';
-  } else {
-    projects.push(opened);
-  }
-  await applyOpenedProjectToTab(opened);
-  notify(`Opened project "${opened.name}"`, 'success');
+  await withBusy('Opening project…', async () => {
+    saveActiveProjectFromUI();
+    const opened = buildProjectWorkspace(proj);
+    const replaceBlank =
+      projects.length === 1 &&
+      !projects[0].dirty &&
+      !projects[0].filePath &&
+      projects[0].sourceKind === 'none' &&
+      !projects[0].designGCode.trim() &&
+      !projects[0].simGCode.trim();
+    if (replaceBlank) {
+      projects[0] = opened;
+      activeProjectId = '';
+    } else {
+      projects.push(opened);
+    }
+    await applyOpenedProjectToTab(opened);
+    notify(`Opened project "${opened.name}"`, 'success');
+  });
 }
 
 const projOpenInput = document.getElementById('proj-open-input') as HTMLInputElement;
@@ -5087,10 +5115,12 @@ projOpenInput.addEventListener('change', async (ev) => {
   const file = (ev.target as HTMLInputElement).files?.[0];
   if (!file) return;
   try {
-    const res = await postJSON('/api/projects/open', { content: await file.text() });
-    if (res.project) {
-      await loadOpenedProject(res.project);
-    }
+    await withBusy(`Opening ${file.name}…`, async () => {
+      const res = await postJSON('/api/projects/open', { content: await file.text() }, `Opening ${file.name}…`);
+      if (res.project) {
+        await loadOpenedProject(res.project);
+      }
+    });
   } catch (err) {
     log(`Open project error: ${(err as Error).message}`);
   }

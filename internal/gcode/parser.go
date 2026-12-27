@@ -46,6 +46,7 @@ func Parse(r io.Reader) (Program, error) {
 	prog := Program{}
 	hasBounds := false
 	lineNum := 0
+	words := make([]word, 0, 16)
 
 	for scanner.Scan() {
 		lineNum++
@@ -58,7 +59,7 @@ func Parse(r io.Reader) (Program, error) {
 			continue
 		}
 
-		words, err := tokenizeWords(cleaned)
+		words, err = tokenizeWordsInto(cleaned, words[:0])
 		if err != nil {
 			return Program{}, fmt.Errorf("line %d: %w", lineNum, err)
 		}
@@ -86,7 +87,11 @@ func Parse(r io.Reader) (Program, error) {
 }
 
 func stripComments(line string) (string, error) {
+	if strings.IndexByte(line, ';') < 0 && strings.IndexByte(line, '(') < 0 && strings.IndexByte(line, ')') < 0 {
+		return strings.TrimSpace(line), nil
+	}
 	var b strings.Builder
+	b.Grow(len(line))
 	inParen := false
 	for i := 0; i < len(line); i++ {
 		ch := line[i]
@@ -118,7 +123,10 @@ func stripComments(line string) (string, error) {
 }
 
 func tokenizeWords(line string) ([]word, error) {
-	var words []word
+	return tokenizeWordsInto(line, nil)
+}
+
+func tokenizeWordsInto(line string, words []word) ([]word, error) {
 	i := 0
 	for i < len(line) {
 		for i < len(line) && unicode.IsSpace(rune(line[i])) {

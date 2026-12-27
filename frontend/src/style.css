@@ -6,6 +6,7 @@
   --bg-input: #0f141a;
   --bg-viewport: #0b0f14;
   --bg-btn: #243040;
+  --bg-btn-hover: #2d3c50;
   --bg-tab: #252f3d;
   --border: #2a3441;
   --border-strong: #3b4a5e;
@@ -26,6 +27,7 @@
   --bg-input: #f8fafc;
   --bg-viewport: #e2e8f0;
   --bg-btn: #e2e8f0;
+  --bg-btn-hover: #cbd5e1;
   --bg-tab: #e2e8f0;
   --border: #cbd5e1;
   --border-strong: #94a3b8;
@@ -80,14 +82,17 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .btn {
   border: 1px solid var(--border-strong); background: var(--bg-btn); color: var(--text-primary);
   padding: 7px 14px; border-radius: 6px; font-weight: 600; font-size: 13px; cursor: pointer; min-height: 36px;
-  transition: filter 0.12s ease, opacity 0.12s ease;
 }
-.btn:hover:not(:disabled) { filter: brightness(1.08); }
-.btn:disabled { opacity: 0.4; cursor: not-allowed; filter: none; }
+.btn:hover:not(:disabled) { background: var(--bg-btn-hover); border-color: var(--accent-border); }
+.btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .btn-hold { background: #d97706; border-color: #f59e0b; color: #fff; }
+.btn-hold:hover:not(:disabled) { background: #b45309; border-color: #fbbf24; }
 .btn-resume { background: #16a34a; border-color: #22c55e; color: #fff; }
+.btn-resume:hover:not(:disabled) { background: #15803d; border-color: #4ade80; }
 .btn-stop { background: #dc2626; border-color: #ef4444; color: #fff; }
+.btn-stop:hover:not(:disabled) { background: #b91c1c; border-color: #f87171; }
 .btn-primary { background: var(--accent); border-color: var(--accent-border); color: #fff; }
+.btn-primary:hover:not(:disabled) { background: #1d4ed8; border-color: #60a5fa; }
 .btn-icon {
   min-height: 32px; padding: 5px 10px; display: inline-flex; align-items: center; gap: 6px;
   font-size: 12px; border-radius: 6px;
@@ -257,10 +262,15 @@ select option {
 .toast-icon { font-size: 15px; line-height: 1.2; flex-shrink: 0; }
 .toast-msg { flex: 1; word-break: break-word; }
 .toast-close {
-  background: transparent; border: none; color: inherit; opacity: 0.8;
-  cursor: pointer; padding: 0 4px; font-size: 14px; line-height: 1;
+  background: rgba(255, 255, 255, 0.18); border: 1px solid rgba(255, 255, 255, 0.35);
+  border-radius: 5px; color: inherit; font-weight: 600;
+  cursor: pointer; padding: 3px 9px; font-size: 12px; line-height: 1.2; flex-shrink: 0;
 }
-.toast-close:hover { opacity: 1; }
+.toast-warn .toast-close {
+  background: rgba(0, 0, 0, 0.1); border-color: rgba(0, 0, 0, 0.25);
+}
+.toast-close:hover { background: rgba(255, 255, 255, 0.28); }
+.toast-warn .toast-close:hover { background: rgba(0, 0, 0, 0.18); }
 @keyframes toast-in {
   from { opacity: 0; transform: translateY(-8px); }
   to { opacity: 1; transform: translateY(0); }

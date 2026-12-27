@@ -164,6 +164,33 @@ func pointInPolygon(pt clipper2.Point, poly clipper2.Path) bool {
 // normalizeCompoundOrientation orients outer boundaries CCW (even nesting depth)
 // and enclosed holes CW (odd nesting depth) so Clipper2 preserves islands.
 func normalizeCompoundOrientation(polys []clipper2.Path) []clipper2.Path {
+	type aabb struct {
+		minX, minY, maxX, maxY float64
+		valid                  bool
+	}
+	boxes := make([]aabb, len(polys))
+	for i, p := range polys {
+		if len(p) < 3 {
+			continue
+		}
+		b := aabb{minX: p[0].X, minY: p[0].Y, maxX: p[0].X, maxY: p[0].Y, valid: true}
+		for _, pt := range p[1:] {
+			if pt.X < b.minX {
+				b.minX = pt.X
+			}
+			if pt.X > b.maxX {
+				b.maxX = pt.X
+			}
+			if pt.Y < b.minY {
+				b.minY = pt.Y
+			}
+			if pt.Y > b.maxY {
+				b.maxY = pt.Y
+			}
+		}
+		boxes[i] = b
+	}
+
 	out := make([]clipper2.Path, len(polys))
 	for i, p := range polys {
 		if len(p) < 3 {
@@ -173,7 +200,11 @@ func normalizeCompoundOrientation(polys []clipper2.Path) []clipper2.Path {
 		depth := 0
 		probe := p[0]
 		for j, other := range polys {
-			if i == j || len(other) < 3 {
+			if i == j || !boxes[j].valid {
+				continue
+			}
+			b := boxes[j]
+			if probe.X < b.minX || probe.X > b.maxX || probe.Y < b.minY || probe.Y > b.maxY {
 				continue
 			}
 			if pointInPolygon(probe, other) {

@@ -14,18 +14,6 @@ export interface SimPolyline {
   points: SimPoint[];
 }
 
-interface TimelineSeg {
-  ax: number;
-  ay: number;
-  az: number;
-  bx: number;
-  by: number;
-  bz: number;
-  rapid: boolean;
-  startSec: number;
-  endSec: number;
-}
-
 export interface SimResult {
   stock: {
     widthX: number;
@@ -35,11 +23,34 @@ export interface SimResult {
   };
   cols: number;
   rows: number;
-  heights: number[];
+  heights?: number[] | Float32Array;
+  heightsB64?: string;
   toolpaths: SimPolyline[];
   gougeWarnings?: { lineNumber: number; depthZ: number; message: string }[];
   breakageWarnings?: { lineNumber: number; depthZ: number; message: string }[];
   totalDurationSec: number;
+}
+
+function decodeSimHeights(sim: SimResult): Float32Array {
+  if (sim.heights instanceof Float32Array) {
+    return sim.heights;
+  }
+  if (sim.heightsB64) {
+    const bin = atob(sim.heightsB64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const f32 = new Float32Array(bytes.buffer);
+    sim.heights = f32;
+    return f32;
+  }
+  if (Array.isArray(sim.heights)) {
+    const f32 = new Float32Array(sim.heights);
+    sim.heights = f32;
+    return f32;
+  }
+  return new Float32Array(0);
 }
 
 export interface HeightMapGrid {
@@ -69,9 +80,6 @@ export class Viewport3D {
   private spindleMesh: THREE.Mesh;
 
   private rapidMat = new THREE.LineBasicMaterial({ color: 0x38bdf8 });
-  private plungeMat = new THREE.LineBasicMaterial({ color: 0xf97316 });
-  private cutMat = new THREE.LineBasicMaterial({ color: 0x22c55e });
-  private doneMat = new THREE.LineBasicMaterial({ color: 0x64748b });
   private lastSim: SimResult | null = null;
   private currentDoneLine = 0;
   private maxStreamedLine = 0;
@@ -79,7 +87,9 @@ export class Viewport3D {
   private workCenter = { x: 150, y: 150, z: 0 };
   private workMaxDim = 300;
 
-  private timeline: TimelineSeg[] = [];
+  // Flat packed timeline: 9 float64s per segment [ax, ay, az, bx, by, bz, rapid(0/1), startSec, endSec]
+  private tlData = new Float64Array(0);
+  private tlCount = 0;
   private timelineTotalSec = 0;
   private isPlaying = false;
   private simElapsedSec = 0;
@@ -93,6 +103,13 @@ export class Viewport3D {
   private simTool: { type: string; diameterMm: number; angleDeg?: number } = { type: 'flat', diameterMm: 6.35 };
   private liveCarveSegIdx = 0;
   private liveCarveT = 0;
+  private liveKeyframes: { segIdx: number; heights: Float32Array }[] = [];
+  private pathColorAttr: THREE.BufferAttribute | null = null;
+  private pathBaseColors: Float32Array | null = null;
+  private pathLineVertEnds: { line: number; vertEnd: number }[] = [];
+  private pathMat = new THREE.LineBasicMaterial({ vertexColors: true });
+  private needsRender = true;
+  private rafScheduled = false;
   public onPlaybackProgress?: (
     elapsedSec: number,
     totalSec: number,
@@ -119,6 +136,7 @@ export class Viewport3D {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(80, 80, 0);
     this.controls.update();
+    this.controls.addEventListener('change', () => this.requestRender());
 
     const ambient = new THREE.AmbientLight(0xffffff, 0.65);
     const dir = new THREE.DirectionalLight(0xffffff, 0.85);
@@ -147,7 +165,15 @@ export class Viewport3D {
 
     const ro = new ResizeObserver(() => this.resize());
     ro.observe(container);
-    this.animate();
+    this.requestRender();
+  }
+
+  public requestRender(): void {
+    this.needsRender = true;
+    if (!this.rafScheduled) {
+      this.rafScheduled = true;
+      requestAnimationFrame(this.animate);
+    }
   }
 
   private resize(): void {
@@ -157,6 +183,7 @@ export class Viewport3D {
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
+    this.requestRender();
   }
 
   private emitProgress(): void {
@@ -170,32 +197,42 @@ export class Viewport3D {
   }
 
   private updateSpindleAtElapsed(): void {
-    if (this.timeline.length === 0) return;
+    if (this.tlCount === 0) return;
     while (
-      this.segCursor + 1 < this.timeline.length &&
-      this.timeline[this.segCursor].endSec <= this.simElapsedSec
+      this.segCursor + 1 < this.tlCount &&
+      this.tlData[this.segCursor * 9 + 8] <= this.simElapsedSec
     ) {
       this.segCursor++;
     }
     while (
       this.segCursor > 0 &&
-      this.timeline[this.segCursor].startSec > this.simElapsedSec
+      this.tlData[this.segCursor * 9 + 7] > this.simElapsedSec
     ) {
       this.segCursor--;
     }
-    const seg = this.timeline[this.segCursor];
-    const span = seg.endSec - seg.startSec;
-    const t = span > 1e-9 ? Math.max(0, Math.min(1, (this.simElapsedSec - seg.startSec) / span)) : 1;
+    const base = this.segCursor * 9;
+    const startSec = this.tlData[base + 7];
+    const endSec = this.tlData[base + 8];
+    const span = endSec - startSec;
+    const t = span > 1e-9 ? Math.max(0, Math.min(1, (this.simElapsedSec - startSec) / span)) : 1;
     this.spindleMesh.position.set(
-      seg.ax + (seg.bx - seg.ax) * t,
-      seg.ay + (seg.by - seg.ay) * t,
-      seg.az + (seg.bz - seg.az) * t
+      this.tlData[base] + (this.tlData[base + 3] - this.tlData[base]) * t,
+      this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * t,
+      this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * t
     );
   }
 
   private animate = (): void => {
-    requestAnimationFrame(this.animate);
-    if (this.isPlaying && this.timeline.length > 0) {
+    this.rafScheduled = false;
+    const visible =
+      this.container.offsetParent !== null &&
+      this.container.clientWidth > 0 &&
+      this.container.clientHeight > 0;
+    if (!visible) {
+      return;
+    }
+
+    if (this.isPlaying && this.tlCount > 0) {
       const now = performance.now();
       const dtSec = this.lastFrameMs > 0 ? Math.min(0.1, (now - this.lastFrameMs) / 1000) : 0;
       this.lastFrameMs = now;
@@ -205,15 +242,14 @@ export class Viewport3D {
 
       if (this.direction > 0 && this.simElapsedSec >= this.timelineTotalSec) {
         this.simElapsedSec = this.timelineTotalSec;
-        const last = this.timeline[this.timeline.length - 1];
-        this.spindleMesh.position.set(last.bx, last.by, last.bz);
+        const lastBase = (this.tlCount - 1) * 9;
+        this.spindleMesh.position.set(this.tlData[lastBase + 3], this.tlData[lastBase + 4], this.tlData[lastBase + 5]);
         this.advanceLiveCarveForward(this.timelineTotalSec);
         this.isPlaying = false;
         this.emitProgress();
       } else if (this.direction < 0 && this.simElapsedSec <= 0) {
         this.simElapsedSec = 0;
-        const first = this.timeline[0];
-        this.spindleMesh.position.set(first.ax, first.ay, first.az);
+        this.spindleMesh.position.set(this.tlData[0], this.tlData[1], this.tlData[2]);
         this.resetLiveStockToUncut();
         this.isPlaying = false;
         this.direction = 1;
@@ -227,9 +263,17 @@ export class Viewport3D {
         }
         this.emitProgress();
       }
+      this.needsRender = true;
     }
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+
+    const moved = this.controls.update();
+    if (this.needsRender || moved || this.isPlaying) {
+      this.renderer.render(this.scene, this.camera);
+      this.needsRender = false;
+    }
+    if (this.isPlaying || moved) {
+      this.requestRender();
+    }
   };
 
   setPlaybackSpeed(speedPct: number): void {
@@ -238,7 +282,7 @@ export class Viewport3D {
 
   startPlayback(speedPct = 100): void {
     this.setPlaybackSpeed(speedPct);
-    if (this.timeline.length === 0) {
+    if (this.tlCount === 0) {
       this.isPlaying = false;
       return;
     }
@@ -248,14 +292,15 @@ export class Viewport3D {
     this.lastFrameMs = performance.now();
     this.isPlaying = true;
     this.resetLiveStockToUncut();
-    const first = this.timeline[0];
-    this.spindleMesh.position.set(first.ax, first.ay, first.az);
+    this.spindleMesh.position.set(this.tlData[0], this.tlData[1], this.tlData[2]);
     this.emitProgress();
+    this.requestRender();
   }
 
   private resetLiveStockToUncut(): void {
     this.liveCarveSegIdx = 0;
     this.liveCarveT = 0;
+    this.liveKeyframes = [];
     if (!this.lastSim || !this.simStockMesh || !this.simCurrentHeights) return;
     const hZ = this.lastSim.stock.heightZ;
     this.simCurrentHeights.fill(hZ);
@@ -264,10 +309,8 @@ export class Viewport3D {
 
   private restoreFinalStockHeights(): void {
     if (!this.lastSim || !this.simStockMesh || !this.simCurrentHeights) return;
-    const finalH = this.lastSim.heights;
-    for (let i = 0; i < finalH.length; i++) {
-      this.simCurrentHeights[i] = finalH[i];
-    }
+    const finalH = decodeSimHeights(this.lastSim);
+    this.simCurrentHeights.set(finalH);
     this.syncLiveStockGeometry(0, this.lastSim.cols - 1, 0, this.lastSim.rows - 1);
     this.simStockMesh.geometry.computeVertexNormals();
   }
@@ -316,8 +359,16 @@ export class Viewport3D {
         }
       }
     }
+    const vStart = (rows - 1 - r1) * cols;
+    const vCount = (r1 - r0 + 1) * cols;
+    pos.clearUpdateRanges();
+    pos.addUpdateRange(vStart * 3, vCount * 3);
     pos.needsUpdate = true;
+    colAttr.clearUpdateRanges();
+    colAttr.addUpdateRange(vStart * 3, vCount * 3);
     colAttr.needsUpdate = true;
+    normAttr.clearUpdateRanges();
+    normAttr.addUpdateRange(vStart * 3, vCount * 3);
     normAttr.needsUpdate = true;
   }
 
@@ -384,25 +435,37 @@ export class Viewport3D {
   }
 
   private advanceLiveCarveForward(targetSec: number): void {
-    if (!this.lastSim || !this.simCurrentHeights || this.timeline.length === 0) return;
+    if (!this.lastSim || !this.simCurrentHeights || this.tlCount === 0) return;
     const bounds = { minC: this.lastSim.cols, maxC: -1, minR: this.lastSim.rows, maxR: -1 };
-    while (this.liveCarveSegIdx < this.timeline.length) {
-      const seg = this.timeline[this.liveCarveSegIdx];
-      if (seg.startSec >= targetSec) break;
-      const span = seg.endSec - seg.startSec;
-      const endT = span > 1e-9 ? Math.min(1, Math.max(0, (targetSec - seg.startSec) / span)) : 1;
-      if (!seg.rapid && endT > this.liveCarveT) {
-        const ax = seg.ax + (seg.bx - seg.ax) * this.liveCarveT;
-        const ay = seg.ay + (seg.by - seg.ay) * this.liveCarveT;
-        const az = seg.az + (seg.bz - seg.az) * this.liveCarveT;
-        const bx = seg.ax + (seg.bx - seg.ax) * endT;
-        const by = seg.ay + (seg.by - seg.ay) * endT;
-        const bz = seg.az + (seg.bz - seg.az) * endT;
+    const keyStride = Math.max(10000, Math.ceil(this.tlCount / 20));
+    while (this.liveCarveSegIdx < this.tlCount) {
+      const base = this.liveCarveSegIdx * 9;
+      const startSec = this.tlData[base + 7];
+      const endSec = this.tlData[base + 8];
+      if (startSec >= targetSec) break;
+      const span = endSec - startSec;
+      const endT = span > 1e-9 ? Math.min(1, Math.max(0, (targetSec - startSec) / span)) : 1;
+      if (this.tlData[base + 6] === 0 && endT > this.liveCarveT) {
+        const ax = this.tlData[base] + (this.tlData[base + 3] - this.tlData[base]) * this.liveCarveT;
+        const ay = this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * this.liveCarveT;
+        const az = this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * this.liveCarveT;
+        const bx = this.tlData[base] + (this.tlData[base + 3] - this.tlData[base]) * endT;
+        const by = this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * endT;
+        const bz = this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * endT;
         this.carveLiveInterval(ax, ay, az, bx, by, bz, bounds);
       }
       if (endT >= 1 - 1e-9) {
         this.liveCarveSegIdx++;
         this.liveCarveT = 0;
+        if (this.liveCarveSegIdx % keyStride === 0 && this.liveKeyframes.length < 24) {
+          const lastKf = this.liveKeyframes[this.liveKeyframes.length - 1];
+          if (!lastKf || lastKf.segIdx < this.liveCarveSegIdx) {
+            this.liveKeyframes.push({
+              segIdx: this.liveCarveSegIdx,
+              heights: new Float32Array(this.simCurrentHeights),
+            });
+          }
+        }
       } else {
         this.liveCarveT = endT;
         break;
@@ -415,22 +478,37 @@ export class Viewport3D {
 
   private rebuildLiveCarveTo(targetSec: number): void {
     if (!this.lastSim || !this.simCurrentHeights) return;
-    if (this.timeline.length > 15000) return;
-    this.simCurrentHeights.fill(this.lastSim.stock.heightZ);
-    this.liveCarveSegIdx = 0;
+    // Restore from nearest earlier keyframe snapshot so reverse scrub is fast on large projects.
+    while (
+      this.liveKeyframes.length > 0 &&
+      this.tlData[this.liveKeyframes[this.liveKeyframes.length - 1].segIdx * 9 + 7] > targetSec
+    ) {
+      this.liveKeyframes.pop();
+    }
+    let restoredSeg = 0;
+    if (this.liveKeyframes.length > 0) {
+      const kf = this.liveKeyframes[this.liveKeyframes.length - 1];
+      this.simCurrentHeights.set(kf.heights);
+      restoredSeg = kf.segIdx;
+    } else {
+      this.simCurrentHeights.fill(this.lastSim.stock.heightZ);
+    }
+    this.liveCarveSegIdx = restoredSeg;
     this.liveCarveT = 0;
     const bounds = { minC: this.lastSim.cols, maxC: -1, minR: this.lastSim.rows, maxR: -1 };
-    while (this.liveCarveSegIdx < this.timeline.length) {
-      const seg = this.timeline[this.liveCarveSegIdx];
-      if (seg.startSec >= targetSec) break;
-      const span = seg.endSec - seg.startSec;
-      const endT = span > 1e-9 ? Math.min(1, Math.max(0, (targetSec - seg.startSec) / span)) : 1;
-      if (!seg.rapid && endT > 0) {
+    while (this.liveCarveSegIdx < this.tlCount) {
+      const base = this.liveCarveSegIdx * 9;
+      const startSec = this.tlData[base + 7];
+      const endSec = this.tlData[base + 8];
+      if (startSec >= targetSec) break;
+      const span = endSec - startSec;
+      const endT = span > 1e-9 ? Math.min(1, Math.max(0, (targetSec - startSec) / span)) : 1;
+      if (this.tlData[base + 6] === 0 && endT > 0) {
         this.carveLiveInterval(
-          seg.ax, seg.ay, seg.az,
-          seg.ax + (seg.bx - seg.ax) * endT,
-          seg.ay + (seg.by - seg.ay) * endT,
-          seg.az + (seg.bz - seg.az) * endT,
+          this.tlData[base], this.tlData[base + 1], this.tlData[base + 2],
+          this.tlData[base] + (this.tlData[base + 3] - this.tlData[base]) * endT,
+          this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * endT,
+          this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * endT,
           bounds
         );
       }
@@ -453,7 +531,7 @@ export class Viewport3D {
 
   resumePlayback(speedPct?: number): void {
     if (speedPct !== undefined) this.setPlaybackSpeed(speedPct);
-    if (this.timeline.length === 0) return;
+    if (this.tlCount === 0) return;
     if (this.direction > 0 && this.simElapsedSec >= this.timelineTotalSec) {
       this.startPlayback(speedPct ?? this.speedMultiplier * 100);
       return;
@@ -461,11 +539,12 @@ export class Viewport3D {
     this.lastFrameMs = performance.now();
     this.isPlaying = true;
     this.emitProgress();
+    this.requestRender();
   }
 
   toggleReverse(speedPct?: number): void {
     if (speedPct !== undefined) this.setPlaybackSpeed(speedPct);
-    if (this.timeline.length === 0) return;
+    if (this.tlCount === 0) return;
     this.direction = this.direction === 1 ? -1 : 1;
     if (this.direction === -1 && this.simElapsedSec <= 0) {
       this.simElapsedSec = this.timelineTotalSec;
@@ -475,6 +554,7 @@ export class Viewport3D {
       this.isPlaying = true;
     }
     this.emitProgress();
+    this.requestRender();
   }
 
   toggleFastForward(): void {
@@ -487,7 +567,7 @@ export class Viewport3D {
   }
 
   hasTimeline(): boolean {
-    return this.timeline.length > 0;
+    return this.tlCount > 0;
   }
 
   getElapsedSec(): number {
@@ -500,9 +580,8 @@ export class Viewport3D {
     this.fastForwardActive = false;
     this.simElapsedSec = 0;
     this.segCursor = 0;
-    if (this.timeline.length > 0) {
-      const first = this.timeline[0];
-      this.spindleMesh.position.set(first.ax, first.ay, first.az);
+    if (this.tlCount > 0) {
+      this.spindleMesh.position.set(this.tlData[0], this.tlData[1], this.tlData[2]);
     }
     this.restoreFinalStockHeights();
     this.emitProgress();
@@ -522,16 +601,19 @@ export class Viewport3D {
 
   setStockVisible(visible: boolean): void {
     this.stockGroup.visible = visible;
+    this.requestRender();
   }
 
   setRapidsVisible(visible: boolean): void {
     this.rapidGroup.visible = visible;
+    this.requestRender();
   }
 
   setPathsVisible(visible: boolean): void {
     this.rapidGroup.visible = visible;
     this.pathGroup.visible = visible;
     this.doneGroup.visible = visible;
+    this.requestRender();
   }
 
   setWorkArea(minX: number, minY: number, _minZ: number, maxX: number, maxY: number, _maxZ: number): void {
@@ -632,11 +714,16 @@ export class Viewport3D {
 
   clear(): void {
     this.stopPlayback();
-    this.timeline = [];
+    this.tlData = new Float64Array(0);
+    this.tlCount = 0;
     this.timelineTotalSec = 0;
     this.lastSim = null;
     this.simStockMesh = null;
     this.simCurrentHeights = null;
+    this.liveKeyframes = [];
+    this.pathColorAttr = null;
+    this.pathBaseColors = null;
+    this.pathLineVertEnds = [];
     this.currentDoneLine = 0;
     this.maxStreamedLine = 0;
     this.actualPolyCursor = 0;
@@ -644,13 +731,7 @@ export class Viewport3D {
     this.disposeGroup(this.rapidGroup, false);
     this.disposeGroup(this.pathGroup, false);
     this.disposeGroup(this.doneGroup, false);
-  }
-
-  private addBatch(verts: number[], mat: THREE.LineBasicMaterial, target: THREE.Group): void {
-    if (verts.length === 0) return;
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
-    target.add(new THREE.LineSegments(geo, mat));
+    this.requestRender();
   }
 
   setStreamLimit(maxLine: number): void {
@@ -688,33 +769,61 @@ export class Viewport3D {
 
   setStreamProgress(currentLine: number): void {
     if (!this.lastSim || currentLine === this.currentDoneLine) return;
-    this.currentDoneLine = currentLine;
-    this.disposeGroup(this.pathGroup, false);
-    this.disposeGroup(this.doneGroup, false);
-
-    const doneVerts: number[] = [];
-    const plungeVerts: number[] = [];
-    const cutVerts: number[] = [];
-
-    for (const poly of this.lastSim.toolpaths) {
-      const pts = poly.points;
-      if (pts.length < 2 || poly.kind === 'rapid') continue;
-      const dst =
-        currentLine > 0 && poly.lineNumber <= currentLine
-          ? doneVerts
-          : poly.kind === 'plunge'
-            ? plungeVerts
-            : cutVerts;
-      for (let i = 0; i + 1 < pts.length; i++) {
-        const a = pts[i];
-        const b = pts[i + 1];
-        dst.push(a.x, a.y, a.z, b.x, b.y, b.z);
-      }
+    if (!this.pathColorAttr || !this.pathBaseColors || this.pathLineVertEnds.length === 0) {
+      this.currentDoneLine = currentLine;
+      return;
     }
 
-    this.addBatch(doneVerts, this.doneMat, this.doneGroup);
-    this.addBatch(plungeVerts, this.plungeMat, this.pathGroup);
-    this.addBatch(cutVerts, this.cutMat, this.pathGroup);
+    const findVertEnd = (line: number): number => {
+      if (line <= 0) return 0;
+      const arr = this.pathLineVertEnds;
+      let lo = 0;
+      let hi = arr.length - 1;
+      let ans = 0;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (arr[mid].line <= line) {
+          ans = arr[mid].vertEnd;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      return ans;
+    };
+
+    const prevEnd = findVertEnd(this.currentDoneLine);
+    const nextEnd = findVertEnd(currentLine);
+    this.currentDoneLine = currentLine;
+    if (prevEnd === nextEnd) return;
+
+    const arr = this.pathColorAttr.array as Float32Array;
+    const base = this.pathBaseColors;
+    const doneR = 0.392; // 0x64 / 255
+    const doneG = 0.455; // 0x74 / 255
+    const doneB = 0.545; // 0x8b / 255
+
+    const startV = Math.min(prevEnd, nextEnd);
+    const endV = Math.max(prevEnd, nextEnd);
+    if (nextEnd > prevEnd) {
+      for (let v = startV; v < endV; v++) {
+        const off = v * 3;
+        arr[off] = doneR;
+        arr[off + 1] = doneG;
+        arr[off + 2] = doneB;
+      }
+    } else {
+      for (let v = startV; v < endV; v++) {
+        const off = v * 3;
+        arr[off] = base[off];
+        arr[off + 1] = base[off + 1];
+        arr[off + 2] = base[off + 2];
+      }
+    }
+    this.pathColorAttr.clearUpdateRanges();
+    this.pathColorAttr.addUpdateRange(startV * 3, (endV - startV) * 3);
+    this.pathColorAttr.needsUpdate = true;
+    this.requestRender();
   }
 
   renderSimulation(sim: SimResult, tool?: { type: string; diameterMm: number; angleDeg?: number }): void {
@@ -724,7 +833,8 @@ export class Viewport3D {
       this.simTool = tool;
     }
 
-    const { cols, rows, heights, stock } = sim;
+    const { cols, rows, stock } = sim;
+    const heights = decodeSimHeights(sim);
     if (stock && stock.heightZ > 0) {
       this.setTableZ(-stock.heightZ);
     }
@@ -746,12 +856,10 @@ export class Viewport3D {
           pos.setZ(vIdx, z);
           const cutDepth = Math.max(0, stock.heightZ - h);
           if (cutDepth < 0.02) {
-            // Uncut top stock surface (warm wood)
             colors[vIdx * 3] = 0.68;
             colors[vIdx * 3 + 1] = 0.53;
             colors[vIdx * 3 + 2] = 0.35;
           } else {
-            // Carved / machined region shaded by depth
             const t = Math.min(1, cutDepth / Math.max(1, stock.heightZ * 0.6));
             colors[vIdx * 3] = 0.42 - t * 0.2;
             colors[vIdx * 3 + 1] = 0.28 - t * 0.14;
@@ -778,50 +886,116 @@ export class Viewport3D {
       this.stockGroup.add(mesh);
     }
 
-    // Batch all segments into 3 LineSegments draw calls (rapid, plunge, cut)
-    // to prevent GPU memory leaks and draw-call stalls on large 80k+ line reliefs.
-    const rapidVerts: number[] = [];
-    const plungeVerts: number[] = [];
-    const cutVerts: number[] = [];
+    // Pre-count segments for flat typed-array timeline and single vertex-colored path batch.
+    let rapidSegs = 0;
+    let pathSegs = 0;
+    for (const poly of sim.toolpaths) {
+      if (poly.points.length < 2) continue;
+      const n = poly.points.length - 1;
+      if (poly.kind === 'rapid') rapidSegs += n;
+      else pathSegs += n;
+    }
+
+    const totalSegs = rapidSegs + pathSegs;
+    this.tlData = new Float64Array(totalSegs * 9);
+    this.tlCount = 0;
+
+    const rapidVerts = new Float32Array(rapidSegs * 6);
+    const pathVerts = new Float32Array(pathSegs * 6);
+    const pathColors = new Float32Array(pathSegs * 6);
+    const lineBounds: { line: number; vertEnd: number }[] = [];
+
+    let rOff = 0;
+    let pOff = 0;
+    let pVertCount = 0;
     let tCursor = 0;
 
     for (const poly of sim.toolpaths) {
       const pts = poly.points;
       if (pts.length < 2) continue;
-      const dst = poly.kind === 'rapid' ? rapidVerts : poly.kind === 'plunge' ? plungeVerts : cutVerts;
+      const isRapid = poly.kind === 'rapid';
+      const cr = poly.kind === 'plunge' ? 0.976 : 0.133;
+      const cg = poly.kind === 'plunge' ? 0.451 : 0.773;
+      const cb = poly.kind === 'plunge' ? 0.086 : 0.369;
+
       let totalLen = 0;
-      const segLens: number[] = [];
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i];
         const b = pts[i + 1];
-        dst.push(a.x, a.y, a.z, b.x, b.y, b.z);
-        const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
-        segLens.push(len);
-        totalLen += len;
+        totalLen += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+        if (isRapid) {
+          rapidVerts[rOff++] = a.x;
+          rapidVerts[rOff++] = a.y;
+          rapidVerts[rOff++] = a.z;
+          rapidVerts[rOff++] = b.x;
+          rapidVerts[rOff++] = b.y;
+          rapidVerts[rOff++] = b.z;
+        } else {
+          pathVerts[pOff] = a.x;
+          pathVerts[pOff + 1] = a.y;
+          pathVerts[pOff + 2] = a.z;
+          pathVerts[pOff + 3] = b.x;
+          pathVerts[pOff + 4] = b.y;
+          pathVerts[pOff + 5] = b.z;
+          pathColors[pOff] = cr;
+          pathColors[pOff + 1] = cg;
+          pathColors[pOff + 2] = cb;
+          pathColors[pOff + 3] = cr;
+          pathColors[pOff + 4] = cg;
+          pathColors[pOff + 5] = cb;
+          pOff += 6;
+          pVertCount += 2;
+        }
       }
+
+      if (!isRapid) {
+        if (lineBounds.length > 0 && lineBounds[lineBounds.length - 1].line === poly.lineNumber) {
+          lineBounds[lineBounds.length - 1].vertEnd = pVertCount;
+        } else {
+          lineBounds.push({ line: poly.lineNumber, vertEnd: pVertCount });
+        }
+      }
+
       const polyDur = Math.max(0.001, poly.durationSec ?? 0);
       for (let i = 0; i + 1 < pts.length; i++) {
         const a = pts[i];
         const b = pts[i + 1];
-        const segDur = totalLen > 1e-9 ? polyDur * (segLens[i] / totalLen) : polyDur / (pts.length - 1);
-        this.timeline.push({
-          ax: a.x, ay: a.y, az: a.z,
-          bx: b.x, by: b.y, bz: b.z,
-          rapid: poly.kind === 'rapid',
-          startSec: tCursor,
-          endSec: tCursor + segDur,
-        });
+        const len = Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
+        const segDur = totalLen > 1e-9 ? polyDur * (len / totalLen) : polyDur / (pts.length - 1);
+        const base = this.tlCount * 9;
+        this.tlData[base] = a.x;
+        this.tlData[base + 1] = a.y;
+        this.tlData[base + 2] = a.z;
+        this.tlData[base + 3] = b.x;
+        this.tlData[base + 4] = b.y;
+        this.tlData[base + 5] = b.z;
+        this.tlData[base + 6] = isRapid ? 1 : 0;
+        this.tlData[base + 7] = tCursor;
+        this.tlData[base + 8] = tCursor + segDur;
+        this.tlCount++;
         tCursor += segDur;
       }
     }
     this.timelineTotalSec = tCursor;
 
-    this.addBatch(rapidVerts, this.rapidMat, this.rapidGroup);
-    this.addBatch(plungeVerts, this.plungeMat, this.pathGroup);
-    this.addBatch(cutVerts, this.cutMat, this.pathGroup);
+    if (rapidVerts.length > 0) {
+      const rGeo = new THREE.BufferGeometry();
+      rGeo.setAttribute('position', new THREE.BufferAttribute(rapidVerts, 3));
+      this.rapidGroup.add(new THREE.LineSegments(rGeo, this.rapidMat));
+    }
+    if (pathVerts.length > 0) {
+      const pGeo = new THREE.BufferGeometry();
+      pGeo.setAttribute('position', new THREE.BufferAttribute(pathVerts, 3));
+      this.pathBaseColors = new Float32Array(pathColors);
+      this.pathColorAttr = new THREE.BufferAttribute(pathColors, 3);
+      pGeo.setAttribute('color', this.pathColorAttr);
+      this.pathLineVertEnds = lineBounds;
+      this.pathGroup.add(new THREE.LineSegments(pGeo, this.pathMat));
+    }
 
     this.controls.target.set(stock.widthX / 2, stock.depthY / 2, 0);
     this.controls.update();
+    this.requestRender();
   }
 
   public setHeightMap(grid: HeightMapGrid | null) {
@@ -880,6 +1054,7 @@ export class Viewport3D {
   public setTableZ(z: number): void {
     this.tableZ = z;
     this.tableGridGroup.position.z = z;
+    this.requestRender();
   }
 
   public setStockOutline(
@@ -919,5 +1094,6 @@ export class Viewport3D {
     wire.position.set(cx, cy, cz);
     geo.dispose();
     this.stockOutlineGroup.add(wire);
+    this.requestRender();
   }
 }

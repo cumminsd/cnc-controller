@@ -23,7 +23,7 @@ type HeightMap struct {
 	Rows     int
 	WidthMM  float64
 	HeightMM float64
-	Values   []float64
+	Values   []float32
 }
 
 // LoadHeightMap decodes a PNG or JPEG image into a normalized HeightMap.
@@ -42,18 +42,7 @@ func LoadHeightMap(r io.Reader, opts Options) (*HeightMap, error) {
 		return nil, fmt.Errorf("raster image must be at least 2x2 pixels, got %dx%d", cols, rows)
 	}
 
-	vals := make([]float64, cols*rows)
-	for y := 0; y < rows; y++ {
-		for x := 0; x < cols; x++ {
-			r16, g16, bl16, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
-			// ITU-R BT.601 luma normalized to [0..1].
-			lum := (0.299*float64(r16) + 0.587*float64(g16) + 0.114*float64(bl16)) / 65535.0
-			if opts.Invert {
-				lum = 1.0 - lum
-			}
-			vals[y*cols+x] = math.Max(0, math.Min(1, lum))
-		}
-	}
+	vals := extractLumaGrid(img, b, cols, rows, opts.Invert)
 
 	if opts.SmoothRadius > 0 {
 		vals = smoothGrid(vals, cols, rows, opts.SmoothRadius)
@@ -68,30 +57,151 @@ func LoadHeightMap(r io.Reader, opts Options) (*HeightMap, error) {
 	}, nil
 }
 
-func smoothGrid(src []float64, cols, rows, radius int) []float64 {
+func extractLumaGrid(img image.Image, b image.Rectangle, cols, rows int, invert bool) []float32 {
+	vals := make([]float32, cols*rows)
+	const inv255 = 1.0 / 255.0
+	const inv65535 = 1.0 / 65535.0
+	switch im := img.(type) {
+	case *image.Gray:
+		for y := 0; y < rows; y++ {
+			srcRow := im.Pix[(b.Min.Y+y-im.Rect.Min.Y)*im.Stride + (b.Min.X - im.Rect.Min.X):]
+			dstOff := y * cols
+			for x := 0; x < cols; x++ {
+				lum := float32(srcRow[x]) * inv255
+				if invert {
+					lum = 1.0 - lum
+				}
+				vals[dstOff+x] = lum
+			}
+		}
+	case *image.Gray16:
+		for y := 0; y < rows; y++ {
+			srcRow := im.Pix[(b.Min.Y+y-im.Rect.Min.Y)*im.Stride + (b.Min.X-im.Rect.Min.X)*2:]
+			dstOff := y * cols
+			for x := 0; x < cols; x++ {
+				v16 := uint16(srcRow[x*2])<<8 | uint16(srcRow[x*2+1])
+				lum := float32(v16) * inv65535
+				if invert {
+					lum = 1.0 - lum
+				}
+				vals[dstOff+x] = lum
+			}
+		}
+	case *image.NRGBA:
+		for y := 0; y < rows; y++ {
+			srcRow := im.Pix[(b.Min.Y+y-im.Rect.Min.Y)*im.Stride + (b.Min.X-im.Rect.Min.X)*4:]
+			dstOff := y * cols
+			for x := 0; x < cols; x++ {
+				p := x * 4
+				lum := (0.299*float32(srcRow[p]) + 0.587*float32(srcRow[p+1]) + 0.114*float32(srcRow[p+2])) * inv255
+				if invert {
+					lum = 1.0 - lum
+				}
+				vals[dstOff+x] = lum
+			}
+		}
+	case *image.RGBA:
+		for y := 0; y < rows; y++ {
+			srcRow := im.Pix[(b.Min.Y+y-im.Rect.Min.Y)*im.Stride + (b.Min.X-im.Rect.Min.X)*4:]
+			dstOff := y * cols
+			for x := 0; x < cols; x++ {
+				p := x * 4
+				lum := (0.299*float32(srcRow[p]) + 0.587*float32(srcRow[p+1]) + 0.114*float32(srcRow[p+2])) * inv255
+				if invert {
+					lum = 1.0 - lum
+				}
+				vals[dstOff+x] = lum
+			}
+		}
+	case *image.YCbCr:
+		for y := 0; y < rows; y++ {
+			srcRow := im.Y[(b.Min.Y+y-im.Rect.Min.Y)*im.YStride + (b.Min.X - im.Rect.Min.X):]
+			dstOff := y * cols
+			for x := 0; x < cols; x++ {
+				lum := float32(srcRow[x]) * inv255
+				if invert {
+					lum = 1.0 - lum
+				}
+				vals[dstOff+x] = lum
+			}
+		}
+	default:
+		for y := 0; y < rows; y++ {
+			dstOff := y * cols
+			for x := 0; x < cols; x++ {
+				r16, g16, bl16, _ := img.At(b.Min.X+x, b.Min.Y+y).RGBA()
+				lum := (0.299*float32(r16) + 0.587*float32(g16) + 0.114*float32(bl16)) * inv65535
+				if invert {
+					lum = 1.0 - lum
+				}
+				if lum < 0 {
+					lum = 0
+				} else if lum > 1 {
+					lum = 1
+				}
+				vals[dstOff+x] = lum
+			}
+		}
+	}
+	return vals
+}
+
+// smoothGrid applies a separable O(W*H) 1D horizontal + 1D vertical box blur.
+func smoothGrid(src []float32, cols, rows, radius int) []float32 {
 	if radius > 10 {
 		radius = 10
 	}
-	dst := make([]float64, len(src))
+	tmp := make([]float32, len(src))
+	dst := make([]float32, len(src))
+
+	// Horizontal sliding window
 	for y := 0; y < rows; y++ {
+		off := y * cols
+		sum := float64(0)
+		count := 0
+		initEnd := radius
+		if initEnd >= cols {
+			initEnd = cols - 1
+		}
+		for x := 0; x <= initEnd; x++ {
+			sum += float64(src[off+x])
+			count++
+		}
 		for x := 0; x < cols; x++ {
-			sum := 0.0
-			count := 0
-			for dy := -radius; dy <= radius; dy++ {
-				ny := y + dy
-				if ny < 0 || ny >= rows {
-					continue
-				}
-				for dx := -radius; dx <= radius; dx++ {
-					nx := x + dx
-					if nx < 0 || nx >= cols {
-						continue
-					}
-					sum += src[ny*cols+nx]
-					count++
-				}
+			tmp[off+x] = float32(sum / float64(count))
+			if x-radius >= 0 {
+				sum -= float64(src[off+x-radius])
+				count--
 			}
-			dst[y*cols+x] = sum / float64(count)
+			if x+radius+1 < cols {
+				sum += float64(src[off+x+radius+1])
+				count++
+			}
+		}
+	}
+
+	// Vertical sliding window
+	for x := 0; x < cols; x++ {
+		sum := float64(0)
+		count := 0
+		initEnd := radius
+		if initEnd >= rows {
+			initEnd = rows - 1
+		}
+		for y := 0; y <= initEnd; y++ {
+			sum += float64(tmp[y*cols+x])
+			count++
+		}
+		for y := 0; y < rows; y++ {
+			dst[y*cols+x] = float32(sum / float64(count))
+			if y-radius >= 0 {
+				sum -= float64(tmp[(y-radius)*cols+x])
+				count--
+			}
+			if y+radius+1 < rows {
+				sum += float64(tmp[(y+radius+1)*cols+x])
+				count++
+			}
 		}
 	}
 	return dst
@@ -114,10 +224,10 @@ func (h *HeightMap) SampleNormalized(xMM, yMM float64) float64 {
 	tx := fx - float64(x0)
 	ty := fy - float64(y0)
 
-	v00 := h.Values[y0*h.Cols+x0]
-	v10 := h.Values[y0*h.Cols+x1]
-	v01 := h.Values[y1*h.Cols+x0]
-	v11 := h.Values[y1*h.Cols+x1]
+	v00 := float64(h.Values[y0*h.Cols+x0])
+	v10 := float64(h.Values[y0*h.Cols+x1])
+	v01 := float64(h.Values[y1*h.Cols+x0])
+	v11 := float64(h.Values[y1*h.Cols+x1])
 
 	top := v00*(1-tx) + v10*tx
 	bot := v01*(1-tx) + v11*tx
@@ -163,7 +273,7 @@ func (h *HeightMap) Transform(scale, rotateDegCW float64, mirrorX, mirrorY bool)
 		if newRows > 2000 {
 			newRows = 2000
 		}
-		newVals := make([]float64, newCols*newRows)
+		newVals := make([]float32, newCols*newRows)
 		oldCx, oldCy := h.WidthMM*0.5, h.HeightMM*0.5
 		newCx, newCy := newW*0.5, newH*0.5
 		for r := 0; r < newRows; r++ {
@@ -176,7 +286,7 @@ func (h *HeightMap) Transform(scale, rotateDegCW float64, mirrorX, mirrorY bool)
 				sx := oldCx + dx*cosA + dy*sinA
 				sy := oldCy - dx*sinA + dy*cosA
 				if sx >= 0 && sx <= h.WidthMM && sy >= 0 && sy <= h.HeightMM {
-					newVals[r*newCols+c] = h.SampleNormalized(sx, sy)
+					newVals[r*newCols+c] = float32(h.SampleNormalized(sx, sy))
 				} else {
 					newVals[r*newCols+c] = 1.0 // Top of stock (uncut)
 				}

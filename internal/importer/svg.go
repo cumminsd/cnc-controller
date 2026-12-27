@@ -326,51 +326,104 @@ func joinOpenVectorShapes(shapes []VectorShape, tol float64) []VectorShape {
 		}
 	}
 
+	cellSize := math.Max(tol, 1e-4)
+	type cellKey struct {
+		layer string
+		cx    int64
+		cy    int64
+	}
+	cellOf := func(layer string, p clipper2.Point) cellKey {
+		return cellKey{
+			layer: layer,
+			cx:    int64(math.Round(p.X / cellSize)),
+			cy:    int64(math.Round(p.Y / cellSize)),
+		}
+	}
+	type epRef struct {
+		idx   int
+		atEnd bool
+	}
+	epGrid := make(map[cellKey][]epRef, len(open)*2)
+	for i, sh := range open {
+		pts := sh.Points
+		epGrid[cellOf(sh.Layer, pts[0])] = append(epGrid[cellOf(sh.Layer, pts[0])], epRef{idx: i, atEnd: false})
+		epGrid[cellOf(sh.Layer, pts[len(pts)-1])] = append(epGrid[cellOf(sh.Layer, pts[len(pts)-1])], epRef{idx: i, atEnd: true})
+	}
+
 	used := make([]bool, len(open))
+	findMatch := func(layer string, tip clipper2.Point) (int, bool, bool) {
+		ck := cellOf(layer, tip)
+		for dx := int64(-1); dx <= 1; dx++ {
+			for dy := int64(-1); dy <= 1; dy++ {
+				for _, ref := range epGrid[cellKey{ck.layer, ck.cx + dx, ck.cy + dy}] {
+					if used[ref.idx] {
+						continue
+					}
+					cand := open[ref.idx].Points
+					pt := cand[0]
+					if ref.atEnd {
+						pt = cand[len(cand)-1]
+					}
+					if dist(tip, pt) <= tol {
+						return ref.idx, ref.atEnd, true
+					}
+				}
+			}
+		}
+		return 0, false, false
+	}
+
 	for i := range open {
 		if used[i] {
 			continue
 		}
 		used[i] = true
 		base := open[i]
-		chain := append([]clipper2.Point{}, base.Points...)
-
-		extended := true
-		for extended {
-			extended = false
-			head := chain[0]
-			tail := chain[len(chain)-1]
-			for j := range open {
-				if used[j] || open[j].Layer != base.Layer {
-					continue
-				}
-				cand := open[j].Points
-				cStart, cEnd := cand[0], cand[len(cand)-1]
-				switch {
-				case dist(tail, cStart) <= tol:
-					chain = append(chain, cand[1:]...)
-					used[j], extended = true, true
-				case dist(tail, cEnd) <= tol:
-					for k := len(cand) - 2; k >= 0; k-- {
-						chain = append(chain, cand[k])
-					}
-					used[j], extended = true, true
-				case dist(head, cEnd) <= tol:
-					chain = append(cand[:len(cand)-1], chain...)
-					used[j], extended = true, true
-				case dist(head, cStart) <= tol:
-					rev := make([]clipper2.Point, 0, len(cand)-1)
-					for k := len(cand) - 1; k >= 1; k-- {
-						rev = append(rev, cand[k])
-					}
-					chain = append(rev, chain...)
-					used[j], extended = true, true
-				}
-				if extended {
-					break
+		forward := append([]clipper2.Point{}, base.Points...)
+		for {
+			tail := forward[len(forward)-1]
+			j, atEnd, ok := findMatch(base.Layer, tail)
+			if !ok {
+				break
+			}
+			used[j] = true
+			cand := open[j].Points
+			if !atEnd {
+				forward = append(forward, cand[1:]...)
+			} else {
+				for k := len(cand) - 2; k >= 0; k-- {
+					forward = append(forward, cand[k])
 				}
 			}
 		}
+
+		var backward []clipper2.Point
+		head := forward[0]
+		for {
+			j, atEnd, ok := findMatch(base.Layer, head)
+			if !ok {
+				break
+			}
+			used[j] = true
+			cand := open[j].Points
+			if atEnd {
+				for k := len(cand) - 2; k >= 0; k-- {
+					backward = append(backward, cand[k])
+				}
+				head = cand[0]
+			} else {
+				for k := 1; k < len(cand); k++ {
+					backward = append(backward, cand[k])
+				}
+				head = cand[len(cand)-1]
+			}
+		}
+
+		chain := make([]clipper2.Point, 0, len(backward)+len(forward))
+		for k := len(backward) - 1; k >= 0; k-- {
+			chain = append(chain, backward[k])
+		}
+		chain = append(chain, forward...)
 
 		isClosed := len(chain) >= 3 && dist(chain[0], chain[len(chain)-1]) <= tol
 		if isClosed {
