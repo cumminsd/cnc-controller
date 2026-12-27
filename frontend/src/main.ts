@@ -23,10 +23,46 @@ app.innerHTML = `
     </div>
   </div>
 
+  <div id="project-bar" class="project-bar" data-modes="design sim">
+    <div id="proj-tabs" class="proj-tabs"></div>
+    <div class="proj-actions">
+      <button id="btn-proj-new" class="btn btn-icon">+ New</button>
+      <button id="btn-proj-open" class="btn btn-icon">Open…</button>
+      <button id="btn-proj-save" class="btn btn-icon btn-primary">Save</button>
+      <button id="btn-proj-saveas" class="btn btn-icon">Save As…</button>
+      <input id="proj-open-input" type="file" accept=".cncproj,.yaml,.yml,.json" style="display:none;" />
+    </div>
+  </div>
+
   <div class="workspace" id="workspace" data-mode="design">
     <!-- LEFT PANEL -->
     <div class="panel panel-left">
-      <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
+      <div data-modes="design" style="display:flex; flex-direction:column; gap:10px; overflow-y:auto; overflow-x:hidden; min-width:0;">
+        <div id="design-stock-card" style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
+          <strong>Stock &amp; Origin</strong>
+          <div class="cfg-grid-2">
+            <label class="cfg-field">Shape
+              <select id="stock-shape">
+                <option value="rectangle">Rectangle</option>
+                <option value="circle">Circle</option>
+                <option value="cylinder">Cylinder (Rotary)</option>
+              </select>
+            </label>
+            <label class="cfg-field">Origin XY
+              <select id="stock-origin">
+                <option value="front-left">Front-Left (0,0)</option>
+                <option value="center">Center (0,0)</option>
+              </select>
+            </label>
+          </div>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Width X <input id="stock-w" type="number" step="5" min="1" value="200" /></label>
+            <label class="cfg-field">Depth Y <input id="stock-d" type="number" step="5" min="1" value="200" /></label>
+            <label class="cfg-field">Thick Z <input id="stock-z" type="number" step="1" min="0.5" value="15" /></label>
+          </div>
+          <label class="cfg-field">Material <input id="stock-mat" placeholder="e.g. Walnut, Aluminum 6061" value="Plywood / Hardwood" /></label>
+        </div>
+
         <strong>Design File</strong>
         <div style="display:flex; gap:8px; align-items:center;">
           <button id="btn-design-choose-file" class="btn">Choose File…</button>
@@ -60,6 +96,22 @@ app.innerHTML = `
           <label class="cfg-field">Target Depth (mm)
             <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
           </label>
+          <div style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
+            <strong>2D Model Transform (CW)</strong>
+            <div class="cfg-grid-2">
+              <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
+              <label class="cfg-field">Rotate CW (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
+            </div>
+            <div class="cfg-grid-2">
+              <label class="cfg-field">Offset X (mm) <input id="tr-tx" type="number" step="1" value="0" /></label>
+              <label class="cfg-field">Offset Y (mm) <input id="tr-ty" type="number" step="1" value="0" /></label>
+            </div>
+            <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
+              <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
+              <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
+            </div>
+          </div>
           <button id="btn-cam-gen" class="btn btn-primary">Generate Toolpath</button>
         </div>
 
@@ -498,18 +550,6 @@ app.innerHTML = `
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
             <input id="cam-climb" type="checkbox" style="width:auto;" /> Climb Milling
           </label>
-          <hr style="border-color:var(--border); width:100%; margin:2px 0;">
-          <strong>2D Model Transform</strong>
-          <div class="cfg-grid-2">
-            <label class="cfg-field">Scale <input id="tr-scale" type="number" step="0.1" value="1" /></label>
-            <label class="cfg-field">Rotate (°) <input id="tr-rot" type="number" step="15" value="0" /></label>
-          </div>
-          <div style="display:flex; gap:10px; font-size:12px; flex-wrap:wrap;">
-            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrorx" type="checkbox" style="width:auto;" /> Mirror X</label>
-            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-mirrory" type="checkbox" style="width:auto;" /> Mirror Y</label>
-            <label style="display:inline-flex; align-items:center; gap:4px; width:auto;"><input id="tr-align" type="checkbox" style="width:auto;" /> Align (0,0)</label>
-          </div>
-          <button id="btn-cam-transform" class="btn">Apply Transform</button>
         </div>
         <div id="design-params-hint" style="font-size:12px; color:var(--text-muted);">
           Parameters appear here once a design file is selected.
@@ -1304,16 +1344,14 @@ document.getElementById('btn-sim-ff')!.addEventListener('click', () => {
 });
 
 function getActiveStock(): { widthX: number; depthY: number; heightZ: number; resolutionMm: number } {
-  const minX = activeProfile?.limits?.min?.x ?? 0;
-  const minY = activeProfile?.limits?.min?.y ?? 0;
-  const maxX = activeProfile?.limits?.max?.x ?? 300;
-  const maxY = activeProfile?.limits?.max?.y ?? 300;
-  const widthX = Math.max(50, maxX - minX);
-  const depthY = Math.max(50, maxY - minY);
+  const st = typeof activeProject === 'function' ? activeProject()?.stock : undefined;
+  const widthX = Math.max(10, st?.widthX ?? 200);
+  const depthY = Math.max(10, st?.depthY ?? 200);
+  const heightZ = Math.max(1, st?.thicknessZ ?? 15);
   return {
     widthX,
     depthY,
-    heightZ: 12,
+    heightZ,
     resolutionMm: Math.max(1.0, Math.max(widthX, depthY) / 250),
   };
 }
@@ -3138,6 +3176,17 @@ interface ImportedShape {
 }
 
 let importedShapes: ImportedShape[] = [];
+let originalShapes: ImportedShape[] = [];
+
+function resetTransformInputs(): void {
+  setVal('tr-scale', 1);
+  setVal('tr-rot', 0);
+  setVal('tr-tx', 0);
+  setVal('tr-ty', 0);
+  (document.getElementById('tr-mirrorx') as HTMLInputElement).checked = false;
+  (document.getElementById('tr-mirrory') as HTMLInputElement).checked = false;
+  (document.getElementById('tr-align') as HTMLInputElement).checked = false;
+}
 
 function isHiddenByDefaultLayer(layer: string, color: string): boolean {
   const l = (layer || '').toLowerCase();
@@ -3204,7 +3253,9 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
   document.getElementById('design-summary')!.textContent = 'Imported — click Generate Toolpath';
   try {
     const doc = await postJSON('/api/cam/import', { format, content, dpi: 96, unitScaleMm: 1 });
-    importedShapes = doc.shapes || [];
+    originalShapes = doc.shapes || [];
+    importedShapes = originalShapes;
+    resetTransformInputs();
     renderLayerCheckboxes(importedShapes);
     log(`Imported ${importedShapes.length} shapes from ${label} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
     if (Array.isArray(doc.warnings)) {
@@ -3279,14 +3330,26 @@ async function loadDesignPayload(
   const lower = fileName.toLowerCase();
   designViewport.clear();
   (document.getElementById('design-gcode') as HTMLTextAreaElement).value = '';
+  const ap = activeProject();
+  if (ap) {
+    ap.sourceName = fileName;
+    ap.sourcePath = sourcePath;
+    ap.sourceContent = textContent || '';
+    ap.rasterBase64 = base64Content || '';
+    ap.dirty = true;
+  }
 
   if (lower.endsWith('.svg') || lower.endsWith('.dxf')) {
+    if (ap) ap.sourceKind = 'vector';
+    renderProjectTabs();
     const format = lower.endsWith('.dxf') ? 'dxf' : 'svg';
     await importVectorContent(format, textContent || '', fileName);
     return;
   }
 
   if (lower.endsWith('.png') || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) {
+    if (ap) ap.sourceKind = 'raster';
+    renderProjectTabs();
     importedShapes = [];
     designInUse = true;
     rasterBase64 = base64Content || '';
@@ -3298,6 +3361,8 @@ async function loadDesignPayload(
   }
 
   if (lower.endsWith('.stl') || lower.endsWith('.obj')) {
+    if (ap) ap.sourceKind = 'mesh';
+    renderProjectTabs();
     importedShapes = [];
     designInUse = true;
     setDesignFileKind('mesh');
@@ -3371,19 +3436,50 @@ designFileInput.addEventListener('change', async (ev) => {
 });
 
 document.getElementById('btn-cam-gen')!.addEventListener('click', async () => {
-  if (importedShapes.length === 0) {
+  const baseShapes = originalShapes.length > 0 ? originalShapes : importedShapes;
+  if (baseShapes.length === 0) {
     log('Import an SVG or DXF file first');
     return;
   }
   const activeKeys = new Set(
     Array.from(document.querySelectorAll<HTMLInputElement>('.cam-layer-chk:checked')).map((el) => el.value)
   );
-  const selectedShapes = importedShapes.filter((s) =>
+  let selectedShapes = baseShapes.filter((s) =>
     activeKeys.has(`${s.layer || 'default'}|${s.color || '#000000'}`)
   );
   if (selectedShapes.length === 0) {
     log('Select at least one layer/color to cut');
     return;
+  }
+
+  const trScale = valNum('tr-scale', 1);
+  const trRot = valNum('tr-rot', 0);
+  const trTx = valNum('tr-tx', 0);
+  const trTy = valNum('tr-ty', 0);
+  const trMirrorX = (document.getElementById('tr-mirrorx') as HTMLInputElement).checked;
+  const trMirrorY = (document.getElementById('tr-mirrory') as HTMLInputElement).checked;
+  const trAlign = (document.getElementById('tr-align') as HTMLInputElement).checked;
+
+  if (trScale !== 1 || trRot !== 0 || trTx !== 0 || trTy !== 0 || trMirrorX || trMirrorY || trAlign) {
+    try {
+      const tRes = await postJSON('/api/cam/transform', {
+        shapes: selectedShapes,
+        transform: {
+          scaleX: trScale,
+          scaleY: trScale,
+          rotateDeg: trRot,
+          translateX: trTx,
+          translateY: trTy,
+          mirrorX: trMirrorX,
+          mirrorY: trMirrorY,
+          alignOrigin: trAlign,
+        },
+      }, 'Transforming vector model…');
+      selectedShapes = tRes.shapes || selectedShapes;
+    } catch (err) {
+      log(`Transform error: ${(err as Error).message}`);
+      return;
+    }
   }
   const opVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
   const depth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
@@ -3852,7 +3948,9 @@ document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
   const heightMm = valNum('cam-text-height', 20);
   try {
     const res = await postJSON('/api/cam/text', { text, heightMm });
-    importedShapes = res.shapes || [];
+    originalShapes = res.shapes || [];
+    importedShapes = originalShapes;
+    resetTransformInputs();
     designInUse = true;
     setDesignFileKind('vector');
     (document.getElementById('cam-op') as HTMLSelectElement).value = 'profile-on';
@@ -3863,28 +3961,6 @@ document.getElementById('btn-cam-text')!.addEventListener('click', async () => {
     updateControlStates();
   } catch (err) {
     log(`Text CAM error: ${(err as Error).message}`);
-  }
-});
-
-document.getElementById('btn-cam-transform')!.addEventListener('click', async () => {
-  if (importedShapes.length === 0) return;
-  try {
-    const res = await postJSON('/api/cam/transform', {
-      shapes: importedShapes,
-      transform: {
-        scaleX: valNum('tr-scale', 1),
-        scaleY: valNum('tr-scale', 1),
-        rotateDeg: valNum('tr-rot', 0),
-        mirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
-        mirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
-        alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
-      },
-    });
-    importedShapes = res.shapes || [];
-    renderLayerCheckboxes(importedShapes);
-    log(`Transformed ${importedShapes.length} vector shapes.`);
-  } catch (err) {
-    log(`Transform error: ${(err as Error).message}`);
   }
 });
 
@@ -4138,3 +4214,382 @@ document.getElementById('btn-stats-clear')!.addEventListener('click', async () =
 const initialMode = new URLSearchParams(location.search).get('remote') === '1' ? 'run' : 'design';
 setMode(initialMode);
 updateControlStates();
+
+// --- MULTI-PROJECT WORKSPACE (.cncproj) ---
+interface ProjectStock {
+  shape: 'rectangle' | 'circle' | 'cylinder';
+  widthX: number;
+  depthY: number;
+  thicknessZ: number;
+  material: string;
+  originXy: string;
+  originZ: string;
+}
+
+interface ProjectWorkspace {
+  id: string;
+  name: string;
+  filePath: string;
+  dirty: boolean;
+  stock: ProjectStock;
+  sourceKind: 'none' | 'vector' | 'raster' | 'mesh';
+  sourcePath: string;
+  sourceName: string;
+  sourceContent: string;
+  rasterBase64: string;
+  shapes: ImportedShape[];
+  originalShapes: ImportedShape[];
+  params: Record<string, any>;
+  designGCode: string;
+  simGCode: string;
+}
+
+function makeDefaultProject(name = 'Untitled 1'): ProjectWorkspace {
+  return {
+    id: `proj-${Math.random().toString(36).slice(2, 9)}`,
+    name,
+    filePath: '',
+    dirty: false,
+    stock: {
+      shape: 'rectangle',
+      widthX: 200,
+      depthY: 200,
+      thicknessZ: 15,
+      material: 'Plywood / Hardwood',
+      originXy: 'front-left',
+      originZ: 'top',
+    },
+    sourceKind: 'none',
+    sourcePath: '',
+    sourceName: '',
+    sourceContent: '',
+    rasterBase64: '',
+    shapes: [],
+    originalShapes: [],
+    params: {},
+    designGCode: '',
+    simGCode: '',
+  };
+}
+
+let projects: ProjectWorkspace[] = [makeDefaultProject('Project 1')];
+let activeProjectId = projects[0].id;
+
+function activeProject(): ProjectWorkspace {
+  return projects.find((p) => p.id === activeProjectId) || projects[0];
+}
+
+function applyStockOutlineToViewports(st: ProjectStock): void {
+  designViewport.setStockOutline(st.shape, st.widthX, st.depthY, st.thicknessZ, st.originXy);
+  simViewport.setStockOutline(st.shape, st.widthX, st.depthY, st.thicknessZ, st.originXy);
+}
+
+function syncStockInputsFromProject(p: ProjectWorkspace): void {
+  setVal('stock-shape', p.stock.shape);
+  setVal('stock-origin', p.stock.originXy || 'front-left');
+  setVal('stock-w', p.stock.widthX);
+  setVal('stock-d', p.stock.depthY);
+  setVal('stock-z', p.stock.thicknessZ);
+  setVal('stock-mat', p.stock.material || '');
+  applyStockOutlineToViewports(p.stock);
+}
+
+function captureParamsFromUI(): Record<string, any> {
+  const checkedLayers = Array.from(document.querySelectorAll<HTMLInputElement>('.cam-layer-chk:checked')).map((el) => el.value);
+  return {
+    camToolId: camToolSelect.value,
+    camOp: (document.getElementById('cam-op') as HTMLSelectElement).value,
+    camDepth: valNum('cam-depth', 3),
+    camFeed: valNum('cam-feed', 800),
+    camPlunge: valNum('cam-plunge', 200),
+    camStepdown: valNum('cam-stepdown', 3),
+    camTabCount: valNum('cam-tab-count', 0),
+    camTabWidth: valNum('cam-tab-width', 4),
+    camRamp: valNum('cam-ramp', 0),
+    camRestDiam: valNum('cam-rest-diam', 0),
+    camFillet: (document.getElementById('cam-fillet') as HTMLSelectElement).value,
+    camClimb: (document.getElementById('cam-climb') as HTMLInputElement).checked,
+    checkedLayers,
+    trScale: valNum('tr-scale', 1),
+    trRot: valNum('tr-rot', 0),
+    trTx: valNum('tr-tx', 0),
+    trTy: valNum('tr-ty', 0),
+    trMirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
+    trMirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
+    trAlign: (document.getElementById('tr-align') as HTMLInputElement).checked,
+    rasterToolId: rasterToolSelect.value,
+    rasterWidth: valNum('raster-width', 100),
+    rasterDepth: valNum('raster-depth', 6),
+    rasterInvert: (document.getElementById('raster-invert') as HTMLInputElement).checked,
+    meshStrategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
+    meshCutterType: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
+    meshRadius: valNum('mesh-radius', 3),
+    meshCornerR: valNum('mesh-corner-r', 1),
+    meshStepover: valNum('mesh-stepover', 2),
+    meshStepdown: valNum('mesh-stepdown', 2),
+    meshFeed: valNum('mesh-feed', 1200),
+    meshRpm: valNum('mesh-rpm', 14000),
+  };
+}
+
+function restoreParamsToUI(params?: Record<string, any>): void {
+  if (!params || Object.keys(params).length === 0) return;
+  if (params.camToolId && loadedTools.some((t) => t.id === params.camToolId)) setVal('cam-tool-select', params.camToolId);
+  if (params.camOp) setVal('cam-op', params.camOp);
+  if (params.camDepth != null) setVal('cam-depth', params.camDepth);
+  if (params.camFeed != null) setVal('cam-feed', params.camFeed);
+  if (params.camPlunge != null) setVal('cam-plunge', params.camPlunge);
+  if (params.camStepdown != null) setVal('cam-stepdown', params.camStepdown);
+  if (params.camTabCount != null) setVal('cam-tab-count', params.camTabCount);
+  if (params.camTabWidth != null) setVal('cam-tab-width', params.camTabWidth);
+  if (params.camRamp != null) setVal('cam-ramp', params.camRamp);
+  if (params.camRestDiam != null) setVal('cam-rest-diam', params.camRestDiam);
+  if (params.camFillet != null) setVal('cam-fillet', params.camFillet);
+  (document.getElementById('cam-climb') as HTMLInputElement).checked = Boolean(params.camClimb);
+  if (Array.isArray(params.checkedLayers)) {
+    const allowed = new Set<string>(params.checkedLayers);
+    document.querySelectorAll<HTMLInputElement>('.cam-layer-chk').forEach((chk) => {
+      chk.checked = allowed.has(chk.value);
+    });
+  }
+  if (params.trScale != null) setVal('tr-scale', params.trScale);
+  if (params.trRot != null) setVal('tr-rot', params.trRot);
+  if (params.trTx != null) setVal('tr-tx', params.trTx);
+  if (params.trTy != null) setVal('tr-ty', params.trTy);
+  (document.getElementById('tr-mirrorx') as HTMLInputElement).checked = Boolean(params.trMirrorX);
+  (document.getElementById('tr-mirrory') as HTMLInputElement).checked = Boolean(params.trMirrorY);
+  (document.getElementById('tr-align') as HTMLInputElement).checked = Boolean(params.trAlign);
+  if (params.rasterToolId && loadedTools.some((t) => t.id === params.rasterToolId)) setVal('raster-tool-select', params.rasterToolId);
+  if (params.rasterWidth != null) setVal('raster-width', params.rasterWidth);
+  if (params.rasterDepth != null) setVal('raster-depth', params.rasterDepth);
+  (document.getElementById('raster-invert') as HTMLInputElement).checked = Boolean(params.rasterInvert);
+  if (params.meshStrategy) setVal('mesh-strategy', params.meshStrategy);
+  if (params.meshCutterType) setVal('mesh-cutter-type', params.meshCutterType);
+  if (params.meshRadius != null) setVal('mesh-radius', params.meshRadius);
+  if (params.meshCornerR != null) setVal('mesh-corner-r', params.meshCornerR);
+  if (params.meshStepover != null) setVal('mesh-stepover', params.meshStepover);
+  if (params.meshStepdown != null) setVal('mesh-stepdown', params.meshStepdown);
+  if (params.meshFeed != null) setVal('mesh-feed', params.meshFeed);
+  if (params.meshRpm != null) setVal('mesh-rpm', params.meshRpm);
+}
+
+function saveActiveProjectFromUI(): void {
+  const p = activeProject();
+  if (!p) return;
+  p.stock = {
+    shape: ((document.getElementById('stock-shape') as HTMLSelectElement).value as ProjectStock['shape']) || 'rectangle',
+    originXy: (document.getElementById('stock-origin') as HTMLSelectElement).value || 'front-left',
+    originZ: 'top',
+    widthX: Math.max(1, valNum('stock-w', 200)),
+    depthY: Math.max(1, valNum('stock-d', 200)),
+    thicknessZ: Math.max(0.5, valNum('stock-z', 15)),
+    material: (document.getElementById('stock-mat') as HTMLInputElement).value.trim(),
+  };
+  p.sourcePath = currentSourcePath;
+  p.sourceName = document.getElementById('design-file-label')!.textContent || '';
+  p.shapes = importedShapes;
+  p.originalShapes = originalShapes;
+  p.rasterBase64 = rasterBase64;
+  p.params = captureParamsFromUI();
+  p.designGCode = (document.getElementById('design-gcode') as HTMLTextAreaElement).value;
+  p.simGCode = (document.getElementById('sim-gcode') as HTMLTextAreaElement).value;
+}
+
+function renderProjectTabs(): void {
+  const bar = document.getElementById('proj-tabs')!;
+  bar.innerHTML = '';
+  for (const p of projects) {
+    const tab = document.createElement('div');
+    tab.className = `proj-tab${p.id === activeProjectId ? ' active' : ''}`;
+    const label = document.createElement('span');
+    label.textContent = `${p.name}${p.dirty ? '*' : ''}`;
+    tab.appendChild(label);
+    tab.addEventListener('click', () => activateProject(p.id));
+    if (projects.length > 1) {
+      const closeBtn = document.createElement('button');
+      closeBtn.className = 'proj-tab-close';
+      closeBtn.textContent = '×';
+      closeBtn.title = 'Close project';
+      closeBtn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        closeProject(p.id);
+      });
+      tab.appendChild(closeBtn);
+    }
+    bar.appendChild(tab);
+  }
+}
+
+function activateProject(id: string): void {
+  if (id === activeProjectId) return;
+  saveActiveProjectFromUI();
+  activeProjectId = id;
+  const p = activeProject();
+  syncStockInputsFromProject(p);
+
+  currentSourcePath = p.sourcePath;
+  document.getElementById('design-file-label')!.textContent = p.sourceName || 'No file selected';
+  importedShapes = p.shapes || [];
+  originalShapes = p.originalShapes || p.shapes || [];
+  rasterBase64 = p.rasterBase64 || '';
+  setDesignFileKind(p.sourceKind);
+  if (p.sourceKind === 'vector') {
+    renderLayerCheckboxes(importedShapes);
+  }
+  restoreParamsToUI(p.params);
+  (document.getElementById('design-gcode') as HTMLTextAreaElement).value = p.designGCode || '';
+  (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = p.simGCode || '';
+  designViewport.clear();
+  simViewport.clear();
+  if (p.simGCode.trim()) {
+    void parseAndSimulate(false);
+  }
+  renderProjectTabs();
+  updateControlStates();
+}
+
+function closeProject(id: string): void {
+  if (projects.length <= 1) return;
+  const idx = projects.findIndex((p) => p.id === id);
+  if (idx < 0) return;
+  projects.splice(idx, 1);
+  if (activeProjectId === id) {
+    const next = projects[Math.max(0, idx - 1)];
+    activeProjectId = '';
+    activateProject(next.id);
+  } else {
+    renderProjectTabs();
+  }
+}
+
+['stock-shape', 'stock-origin', 'stock-w', 'stock-d', 'stock-z', 'stock-mat'].forEach((id) => {
+  document.getElementById(id)!.addEventListener('input', () => {
+    saveActiveProjectFromUI();
+    const p = activeProject();
+    p.dirty = true;
+    applyStockOutlineToViewports(p.stock);
+    renderProjectTabs();
+  });
+});
+
+document.getElementById('btn-proj-new')!.addEventListener('click', () => {
+  saveActiveProjectFromUI();
+  const next = makeDefaultProject(`Project ${projects.length + 1}`);
+  projects.push(next);
+  activateProject(next.id);
+});
+
+async function saveActiveProject(saveAs: boolean): Promise<void> {
+  saveActiveProjectFromUI();
+  const p = activeProject();
+  const payload = {
+    schemaVersion: 1,
+    id: p.id,
+    name: p.name,
+    filePath: p.filePath,
+    stock: p.stock,
+    sourceKind: p.sourceKind,
+    sourcePath: p.sourcePath,
+    sourceName: p.sourceName,
+    sourceContent: p.sourceContent,
+    sourceBase64: p.rasterBase64,
+    params: p.params,
+    generatedGcode: p.designGCode || p.simGCode,
+  };
+  try {
+    const res = await postJSON('/api/projects/save', { project: payload, saveAs });
+    if (res.supported === false) {
+      const slug = p.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'project';
+      downloadFallback(`${slug}.cncproj`, res.yaml || '');
+      p.dirty = false;
+      renderProjectTabs();
+      notify(`Downloaded ${slug}.cncproj (YAML)`, 'success');
+      return;
+    }
+    if (!res.canceled && res.project) {
+      p.filePath = res.path || res.project.filePath || p.filePath;
+      const base = p.filePath.split(/[\\/]/).pop() || p.name;
+      p.name = base.replace(/\.cncproj$/i, '');
+      p.dirty = false;
+      renderProjectTabs();
+      notify(`Saved project ${base}`, 'success');
+    }
+  } catch (err) {
+    log(`Save project error: ${(err as Error).message}`);
+  }
+}
+
+document.getElementById('btn-proj-save')!.addEventListener('click', () => void saveActiveProject(false));
+document.getElementById('btn-proj-saveas')!.addEventListener('click', () => void saveActiveProject(true));
+
+async function loadOpenedProject(proj: any): Promise<void> {
+  saveActiveProjectFromUI();
+  const opened: ProjectWorkspace = {
+    id: proj.id || `proj-${Math.random().toString(36).slice(2, 9)}`,
+    name: proj.name || 'Opened Project',
+    filePath: proj.filePath || '',
+    dirty: false,
+    stock: {
+      shape: proj.stock?.shape || 'rectangle',
+      widthX: proj.stock?.widthX || 200,
+      depthY: proj.stock?.depthY || 200,
+      thicknessZ: proj.stock?.thicknessZ || 15,
+      material: proj.stock?.material || '',
+      originXy: proj.stock?.originXy || 'front-left',
+      originZ: proj.stock?.originZ || 'top',
+    },
+    sourceKind: proj.sourceKind || 'none',
+    sourcePath: proj.sourcePath || '',
+    sourceName: proj.sourceName || '',
+    sourceContent: proj.sourceContent || '',
+    rasterBase64: proj.sourceBase64 || '',
+    shapes: [],
+    originalShapes: [],
+    params: proj.params || {},
+    designGCode: proj.generatedGcode || '',
+    simGCode: proj.generatedGcode || '',
+  };
+  projects.push(opened);
+  activateProject(opened.id);
+  if (opened.sourceName && (opened.sourceContent || opened.rasterBase64)) {
+    await loadDesignPayload(opened.sourcePath || opened.sourceName, opened.sourceName, opened.sourceContent, opened.rasterBase64);
+    restoreParamsToUI(opened.params);
+    if (opened.designGCode) {
+      (document.getElementById('design-gcode') as HTMLTextAreaElement).value = opened.designGCode;
+    }
+    updateControlStates();
+  }
+  notify(`Opened project "${opened.name}"`, 'success');
+}
+
+const projOpenInput = document.getElementById('proj-open-input') as HTMLInputElement;
+document.getElementById('btn-proj-open')!.addEventListener('click', async () => {
+  try {
+    const res = await postJSON('/api/projects/open', {});
+    if (res.supported === false) {
+      projOpenInput.click();
+      return;
+    }
+    if (!res.canceled && res.project) {
+      await loadOpenedProject(res.project);
+    }
+  } catch (err) {
+    log(`Open project error: ${(err as Error).message}`);
+  }
+});
+
+projOpenInput.addEventListener('change', async (ev) => {
+  const file = (ev.target as HTMLInputElement).files?.[0];
+  if (!file) return;
+  try {
+    const res = await postJSON('/api/projects/open', { content: await file.text() });
+    if (res.project) {
+      await loadOpenedProject(res.project);
+    }
+  } catch (err) {
+    log(`Open project error: ${(err as Error).message}`);
+  }
+});
+
+syncStockInputsFromProject(activeProject());
+renderProjectTabs();

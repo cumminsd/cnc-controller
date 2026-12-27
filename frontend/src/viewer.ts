@@ -60,6 +60,9 @@ export class Viewport3D {
   private pathGroup = new THREE.Group();
   private doneGroup = new THREE.Group();
   private workAreaGroup = new THREE.Group();
+  private tableGridGroup = new THREE.Group();
+  private stockOutlineGroup = new THREE.Group();
+  private tableZ = -15;
   private heightMapGroup = new THREE.Group();
   private spindleMesh: THREE.Mesh;
 
@@ -124,6 +127,8 @@ export class Viewport3D {
     );
     this.scene.add(
       this.workAreaGroup,
+      this.tableGridGroup,
+      this.stockOutlineGroup,
       this.heightMapGroup,
       this.stockGroup,
       this.rapidGroup,
@@ -316,29 +321,30 @@ export class Viewport3D {
 
   setWorkArea(minX: number, minY: number, _minZ: number, maxX: number, maxY: number, _maxZ: number): void {
     this.disposeGroup(this.workAreaGroup, true);
+    this.disposeGroup(this.tableGridGroup, true);
 
     const w = Math.max(10, maxX - minX);
     const d = Math.max(10, maxY - minY);
     const maxDim = Math.max(w, d);
     const step = maxDim > 800 ? 50 : maxDim > 350 ? 25 : 10;
 
-    // Grid lines across [minX..maxX] x [minY..maxY] at Z = -0.1
+    // Table / spoilboard grid lines across [minX..maxX] x [minY..maxY] at Z = 0 in tableGridGroup
     const gridVerts: number[] = [];
     for (let x = Math.ceil(minX / step) * step; x <= maxX + 1e-6; x += step) {
-      gridVerts.push(x, minY, -0.1, x, maxY, -0.1);
+      gridVerts.push(x, minY, 0, x, maxY, 0);
     }
     for (let y = Math.ceil(minY / step) * step; y <= maxY + 1e-6; y += step) {
-      gridVerts.push(minX, y, -0.1, maxX, y, -0.1);
+      gridVerts.push(minX, y, 0, maxX, y, 0);
     }
     if (gridVerts.length > 0) {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(gridVerts, 3));
-      this.workAreaGroup.add(
+      this.tableGridGroup.add(
         new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color: 0x1e293b }))
       );
     }
 
-    // Crisp outer boundary rectangle for machine XY travel
+    // Crisp outer boundary rectangle for machine XY travel on the table surface
     const borderVerts = [
       minX, minY, 0, maxX, minY, 0,
       maxX, minY, 0, maxX, maxY, 0,
@@ -347,9 +353,10 @@ export class Viewport3D {
     ];
     const borderGeo = new THREE.BufferGeometry();
     borderGeo.setAttribute('position', new THREE.Float32BufferAttribute(borderVerts, 3));
-    this.workAreaGroup.add(
+    this.tableGridGroup.add(
       new THREE.LineSegments(borderGeo, new THREE.LineBasicMaterial({ color: 0x475569 }))
     );
+    this.tableGridGroup.position.z = this.tableZ;
 
     // Origin indicator (X=red, Y=green) at (0,0,0)
     const axisLen = Math.min(40, maxDim * 0.12);
@@ -498,6 +505,9 @@ export class Viewport3D {
     this.lastSim = sim;
 
     const { cols, rows, heights, stock } = sim;
+    if (stock && stock.heightZ > 0) {
+      this.setTableZ(-stock.heightZ);
+    }
     if (cols > 1 && rows > 1 && heights.length === cols * rows) {
       const geo = new THREE.PlaneGeometry(
         (cols - 1) * stock.resolutionMm,
@@ -624,5 +634,49 @@ export class Viewport3D {
       opacity: 0.25,
     });
     this.heightMapGroup.add(new THREE.Mesh(geo, mat), new THREE.Mesh(geo, wire));
+  }
+
+  public setTableZ(z: number): void {
+    this.tableZ = z;
+    this.tableGridGroup.position.z = z;
+  }
+
+  public setStockOutline(
+    shape: 'rectangle' | 'circle' | 'cylinder',
+    widthX: number,
+    depthY: number,
+    thicknessZ: number,
+    originXy = 'front-left'
+  ) {
+    this.disposeGroup(this.stockOutlineGroup, true);
+    if (widthX <= 0 || depthY <= 0 || thicknessZ <= 0) return;
+    this.setTableZ(shape === 'cylinder' ? -depthY * 0.5 : -thicknessZ);
+
+    let geo: THREE.BufferGeometry;
+    if (shape === 'circle') {
+      const r = Math.min(widthX, depthY) * 0.5;
+      geo = new THREE.CylinderGeometry(r, r, thicknessZ, 48);
+      geo.rotateX(Math.PI / 2);
+    } else if (shape === 'cylinder') {
+      const r = depthY * 0.5;
+      geo = new THREE.CylinderGeometry(r, r, widthX, 36);
+      geo.rotateZ(Math.PI / 2);
+    } else {
+      geo = new THREE.BoxGeometry(widthX, depthY, thicknessZ);
+    }
+
+    const edges = new THREE.EdgesGeometry(geo);
+    const lineMat = new THREE.LineBasicMaterial({
+      color: 0xf59e0b,
+      transparent: true,
+      opacity: 0.75,
+    });
+    const wire = new THREE.LineSegments(edges, lineMat);
+    const cx = originXy === 'center' ? 0 : widthX * 0.5;
+    const cy = originXy === 'center' ? 0 : depthY * 0.5;
+    const cz = shape === 'cylinder' ? 0 : -thicknessZ * 0.5;
+    wire.position.set(cx, cy, cz);
+    geo.dispose();
+    this.stockOutlineGroup.add(wire);
   }
 }

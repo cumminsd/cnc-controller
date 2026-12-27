@@ -40,6 +40,25 @@ func TestTransformShapesScaleRotateMirrorAlign(t *testing.T) {
 	if math.Abs(maxX-40) > 1e-4 || math.Abs(maxY-20) > 1e-4 {
 		t.Fatalf("got maxX=%.2f maxY=%.2f, want 40x20", maxX, maxY)
 	}
+
+	// Verify +90 deg CW rotation pivots around artwork center (20, 15):
+	// (10, 10) is (-10, -5) from center -> CW 90° gives (-5, +10) -> (15, 25)
+	rot := cam.TransformShapes([]importer.VectorShape{sh}, cam.Transform2D{RotateDeg: 90})
+	if math.Abs(rot[0].Points[0].X-15) > 1e-4 || math.Abs(rot[0].Points[0].Y-25) > 1e-4 {
+		t.Fatalf("expected +90° CW center-pivoted rotation of (10,10) -> (15,25), got %+v", rot[0].Points[0])
+	}
+
+	// Verify MirrorX keeps bounds in [10..30] while flipping (10,10) -> (30,10)
+	mir := cam.TransformShapes([]importer.VectorShape{sh}, cam.Transform2D{MirrorX: true})
+	if math.Abs(mir[0].Points[0].X-30) > 1e-4 || math.Abs(mir[0].Points[1].X-10) > 1e-4 {
+		t.Fatalf("expected MirrorX to keep X in [10..30], got %+v", mir[0].Points)
+	}
+
+	// Verify AlignOrigin + TranslateX/Y places bottom-left at (15, 25)
+	tr := cam.TransformShapes([]importer.VectorShape{sh}, cam.Transform2D{AlignOrigin: true, TranslateX: 15, TranslateY: 25})
+	if math.Abs(tr[0].Points[0].X-15) > 1e-4 || math.Abs(tr[0].Points[0].Y-25) > 1e-4 {
+		t.Fatalf("expected Translate(15,25) on aligned shape -> (15,25), got %+v", tr[0].Points[0])
+	}
 }
 
 func TestParseCXFAndLayoutText(t *testing.T) {

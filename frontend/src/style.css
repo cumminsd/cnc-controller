@@ -292,3 +292,25 @@ select option {
 @keyframes busy-spin {
   to { transform: rotate(360deg); }
 }
+
+.project-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 5px 12px; background: var(--bg-panel); border-bottom: 1px solid var(--border);
+  min-height: 36px; flex-wrap: wrap;
+}
+.proj-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.proj-tab {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 6px;
+  background: var(--bg-input); border: 1px solid var(--border);
+  color: var(--text-secondary); font-size: 12px; cursor: pointer;
+}
+.proj-tab.active {
+  background: var(--accent); border-color: var(--accent-border); color: #fff; font-weight: 600;
+}
+.proj-tab-close {
+  background: transparent; border: none; color: inherit; opacity: 0.75;
+  cursor: pointer; padding: 0 2px; font-size: 12px; line-height: 1;
+}
+.proj-tab-close:hover { opacity: 1; }
+.proj-actions { display: flex; align-items: center; gap: 6px; }

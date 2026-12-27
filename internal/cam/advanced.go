@@ -20,6 +20,8 @@ type Transform2D struct {
 	MirrorX     bool    `json:"mirrorX"`
 	MirrorY     bool    `json:"mirrorY"`
 	AlignOrigin bool    `json:"alignOrigin"`
+	TranslateX  float64 `json:"translateX"`
+	TranslateY  float64 `json:"translateY"`
 }
 
 // TransformShapes returns a transformed copy of shapes.
@@ -32,25 +34,57 @@ func TransformShapes(shapes []importer.VectorShape, tr Transform2D) []importer.V
 	if sy == 0 {
 		sy = 1
 	}
-	rad := tr.RotateDeg * math.Pi / 180.0
+	// Clockwise rotation in XY plane
+	rad := -tr.RotateDeg * math.Pi / 180.0
 	cosA, sinA := math.Cos(rad), math.Sin(rad)
+
+	// Compute scaled bounding box so MirrorX/MirrorY reflect in place without shifting off-stock.
+	sMinX, sMaxX := math.Inf(1), math.Inf(-1)
+	sMinY, sMaxY := math.Inf(1), math.Inf(-1)
+	for _, sh := range shapes {
+		for _, p := range sh.Points {
+			x, y := p.X*sx, p.Y*sy
+			if x < sMinX {
+				sMinX = x
+			}
+			if x > sMaxX {
+				sMaxX = x
+			}
+			if y < sMinY {
+				sMinY = y
+			}
+			if y > sMaxY {
+				sMaxY = y
+			}
+		}
+	}
 
 	out := make([]importer.VectorShape, len(shapes))
 	minX, minY := math.Inf(1), math.Inf(1)
 
+	cx, cy := 0.0, 0.0
+	if !math.IsInf(sMinX, 0) && !math.IsInf(sMinY, 0) {
+		cx = (sMinX + sMaxX) * 0.5
+		cy = (sMinY + sMaxY) * 0.5
+	}
+
 	for i, sh := range shapes {
 		pts := make(clipper2.Path, len(sh.Points))
 		for j, p := range sh.Points {
+			// 1. Scale
 			x := p.X * sx
 			y := p.Y * sy
-			if tr.MirrorX {
-				x = -x
+			// 2. Mirror in place
+			if tr.MirrorX && !math.IsInf(sMinX, 0) {
+				x = (sMinX + sMaxX) - x
 			}
-			if tr.MirrorY {
-				y = -y
+			if tr.MirrorY && !math.IsInf(sMinY, 0) {
+				y = (sMinY + sMaxY) - y
 			}
-			rx := x*cosA - y*sinA
-			ry := x*sinA + y*cosA
+			// 3. Rotate clockwise around artwork center
+			dx, dy := x-cx, y-cy
+			rx := cx + dx*cosA - dy*sinA
+			ry := cy + dx*sinA + dy*cosA
 			pts[j] = clipper2.Point{X: rx, Y: ry}
 			if rx < minX {
 				minX = rx
@@ -68,6 +102,14 @@ func TransformShapes(shapes []importer.VectorShape, tr Transform2D) []importer.V
 			for j := range out[i].Points {
 				out[i].Points[j].X -= minX
 				out[i].Points[j].Y -= minY
+			}
+		}
+	}
+	if tr.TranslateX != 0 || tr.TranslateY != 0 {
+		for i := range out {
+			for j := range out[i].Points {
+				out[i].Points[j].X += tr.TranslateX
+				out[i].Points[j].Y += tr.TranslateY
 			}
 		}
 	}

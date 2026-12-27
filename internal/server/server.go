@@ -29,6 +29,7 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/macro"
 	"github.com/cumminsd/cnc-controller/internal/mesh3d"
 	"github.com/cumminsd/cnc-controller/internal/profile"
+	"github.com/cumminsd/cnc-controller/internal/project"
 	"github.com/cumminsd/cnc-controller/internal/raster"
 	"github.com/cumminsd/cnc-controller/internal/sim"
 	"github.com/cumminsd/cnc-controller/internal/stats"
@@ -176,6 +177,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/machine/sd/run", s.handleSDRun)
 	s.mux.HandleFunc("POST /api/files/open", s.handleFileOpen)
 	s.mux.HandleFunc("POST /api/files/save", s.handleFileSave)
+	s.mux.HandleFunc("POST /api/projects/save", s.handleProjectSave)
+	s.mux.HandleFunc("POST /api/projects/open", s.handleProjectOpen)
 	s.mux.HandleFunc("GET /ws", s.handleWS)
 	s.mux.Handle("GET /", http.FileServerFS(s.cfg.Assets))
 }
@@ -2009,4 +2012,120 @@ func (s *Server) handleSDRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": req.File})
+}
+
+func (s *Server) handleProjectSave(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Project project.Project `json:"project"`
+		SaveAs  bool            `json:"saveAs"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	targetPath := strings.TrimSpace(req.Project.FilePath)
+	if targetPath == "" || req.SaveAs {
+		if s.cfg.SaveFileDialog == nil {
+			yamlBytes, err := project.MarshalYAML(req.Project)
+			if err != nil {
+				writeErr(w, http.StatusBadRequest, err.Error())
+				return
+			}
+			writeJSON(w, http.StatusOK, map[string]any{
+				"supported": false,
+				"yaml":      string(yamlBytes),
+			})
+			return
+		}
+		defName := strings.TrimSpace(req.Project.Name)
+		if defName == "" {
+			defName = "project"
+		}
+		if !strings.HasSuffix(strings.ToLower(defName), ".cncproj") {
+			defName += ".cncproj"
+		}
+		chosen, err := s.cfg.SaveFileDialog(SaveFileOptions{
+			Title:           "Save CNC Project",
+			Directory:       s.resolveInitialDir("project"),
+			DefaultFilename: defName,
+			Filters:         []FileFilter{{DisplayName: "CNC Project (*.cncproj)", Pattern: "*.cncproj"}},
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if chosen == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": true, "canceled": true})
+			return
+		}
+		targetPath = chosen
+	}
+	if !strings.HasSuffix(strings.ToLower(targetPath), ".cncproj") {
+		targetPath += ".cncproj"
+	}
+	if err := project.SaveFile(targetPath, req.Project); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.Project.FilePath = targetPath
+	s.rememberDir("project", targetPath)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"supported": true,
+		"canceled":  false,
+		"path":      targetPath,
+		"project":   req.Project,
+	})
+}
+
+func (s *Server) handleProjectOpen(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Path    string `json:"path"`
+		Content string `json:"content"`
+	}
+	_ = json.NewDecoder(r.Body).Decode(&req)
+	if strings.TrimSpace(req.Content) != "" {
+		proj, err := project.UnmarshalYAML([]byte(req.Content))
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"supported": true,
+			"canceled":  false,
+			"project":   proj,
+		})
+		return
+	}
+	targetPath := strings.TrimSpace(req.Path)
+	if targetPath == "" {
+		if s.cfg.OpenFileDialog == nil {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": false})
+			return
+		}
+		chosen, err := s.cfg.OpenFileDialog(OpenFileOptions{
+			Title:     "Open CNC Project",
+			Directory: s.resolveInitialDir("project"),
+			Filters:   []FileFilter{{DisplayName: "CNC Project (*.cncproj)", Pattern: "*.cncproj"}},
+		})
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if chosen == "" {
+			writeJSON(w, http.StatusOK, map[string]any{"supported": true, "canceled": true})
+			return
+		}
+		targetPath = chosen
+	}
+	proj, err := project.LoadFile(targetPath)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.rememberDir("project", targetPath)
+	writeJSON(w, http.StatusOK, map[string]any{
+		"supported": true,
+		"canceled":  false,
+		"project":   proj,
+	})
 }
