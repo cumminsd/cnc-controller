@@ -43,9 +43,10 @@ type Controller struct {
 	transport Transport
 	lock      *SessionLock
 
-	mu         sync.Mutex
-	state      machine.State
-	settings   map[int]float64
+	mu           sync.Mutex
+	state        machine.State
+	statusSeq    uint64
+	settings     map[int]float64
 	listeners  []func(Event)
 	started    bool
 	ackCh      chan ackResult
@@ -221,6 +222,7 @@ func (c *Controller) handleLine(line string) {
 			c.state.RapidOv = rep.RapidOv
 			c.state.SpindleOv = rep.SpindleOv
 		}
+		c.statusSeq++
 		st := c.state
 		c.mu.Unlock()
 		c.emit(Event{Type: EventStatus, State: st})

@@ -140,23 +140,34 @@ func (c *Controller) DetectLimits(ctx context.Context, sessionID string, cfg Lim
 }
 
 func (c *Controller) waitIdleAndPoll(ctx context.Context, sessionID string) error {
+	c.mu.Lock()
+	beforeSeq := c.statusSeq
+	c.mu.Unlock()
+
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		_ = c.SendRealtime(sessionID, CmdStatusReport)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(25 * time.Millisecond):
-		}
-		st := c.State()
-		if st.Status == machine.StatusIdle {
-			return nil
-		}
-		if st.Status == machine.StatusAlarm {
-			return fmt.Errorf("machine entered ALARM:%d during limit detection", st.AlarmCode)
+		for i := 0; i < 5; i++ {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(5 * time.Millisecond):
+			}
+			c.mu.Lock()
+			seq := c.statusSeq
+			st := c.state
+			c.mu.Unlock()
+			if seq > beforeSeq {
+				if st.Status == machine.StatusIdle {
+					return nil
+				}
+				if st.Status == machine.StatusAlarm {
+					return fmt.Errorf("machine entered ALARM:%d during limit detection", st.AlarmCode)
+				}
+			}
 		}
 	}
 	return fmt.Errorf("timed out waiting for machine Idle")
