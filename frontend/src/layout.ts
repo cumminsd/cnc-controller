@@ -89,11 +89,10 @@ export function renderAppShell(app: HTMLElement): void {
   
           <div id="cam-vector-fields" class="ui-section" style="display:none;">
             <span class="ui-section-title">2.5D CAM (SVG / DXF)</span>
-            <label class="cfg-field">Tool
+            <label class="cfg-field">Default Tool
               <select id="cam-tool-select"></select>
             </label>
-            <div id="cam-layers" style="display:flex; flex-direction:column; gap:4px; max-height:140px; overflow-y:auto; font-size:12px;"></div>
-            <label class="cfg-field">Operation
+            <label class="cfg-field">Default Operation
               <select id="cam-op">
                 <option value="profile-outside">Profile (Outside)</option>
                 <option value="profile-inside">Profile (Inside)</option>
@@ -104,9 +103,11 @@ export function renderAppShell(app: HTMLElement): void {
                 <option value="vcarve">V-Carve</option>
               </select>
             </label>
-            <label class="cfg-field">Target Depth (mm)
+            <label class="cfg-field">Default Depth (mm)
               <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
             </label>
+            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Layers (cut order, strategy, tool &amp; depth overrides):</div>
+            <div id="cam-layers" style="display:flex; flex-direction:column; gap:6px; max-height:280px; overflow-y:auto; font-size:12px;"></div>
           </div>
   
           <div id="cam-raster-fields" class="ui-section" style="display:none;">

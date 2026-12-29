@@ -13,6 +13,7 @@ export interface SimPoint {
 
 export interface SimPolyline {
   lineNumber: number;
+  toolNumber?: number;
   kind: 'rapid' | 'plunge' | 'cut';
   durationSec?: number;
   points: SimPoint[];
@@ -93,6 +94,7 @@ export class Viewport3D {
 
   // Flat packed timeline: 9 float64s per segment [ax, ay, az, bx, by, bz, rapid(0/1), startSec, endSec]
   private tlData = new Float64Array(0);
+  private tlToolNums = new Int32Array(0);
   private tlCount = 0;
   private timelineTotalSec = 0;
   private isPlaying = false;
@@ -105,6 +107,7 @@ export class Viewport3D {
   private simStockMesh: THREE.Mesh | null = null;
   private simCurrentHeights: Float32Array | null = null;
   private simTool: { type: string; diameterMm: number; angleDeg?: number } = { type: 'flat', diameterMm: 6.35 };
+  private simToolsByNum = new Map<number, { type: string; diameterMm: number; angleDeg?: number }>();
   private liveCarveSegIdx = 0;
   private liveCarveT = 0;
   private liveKeyframes: { segIdx: number; heights: Float32Array }[] = [];
@@ -379,21 +382,23 @@ export class Viewport3D {
   private carveLiveInterval(
     ax: number, ay: number, az: number,
     bx: number, by: number, bz: number,
+    toolNum: number,
     bounds: { minC: number; maxC: number; minR: number; maxR: number }
   ): void {
     if (!this.lastSim || !this.simCurrentHeights) return;
     const { cols, rows, stock } = this.lastSim;
     const res = stock.resolutionMm;
     const hZ = stock.heightZ;
-    const toolR = Math.max(0.25, this.simTool.diameterMm * 0.5);
+    const activeTool = (toolNum > 0 ? this.simToolsByNum.get(toolNum) : undefined) || this.simTool;
+    const toolR = Math.max(0.25, activeTool.diameterMm * 0.5);
     const rCells = Math.ceil(toolR / res);
     const stepLen = Math.max(0.25, res * 0.5);
     const dist = Math.hypot(bx - ax, by - ay, bz - az);
     const steps = Math.max(1, Math.ceil(dist / stepLen));
 
     let halfTan = 0;
-    if (this.simTool.type === 'vbit') {
-      const ang = this.simTool.angleDeg && this.simTool.angleDeg > 0 && this.simTool.angleDeg < 179 ? this.simTool.angleDeg : 60;
+    if (activeTool.type === 'vbit') {
+      const ang = activeTool.angleDeg && activeTool.angleDeg > 0 && activeTool.angleDeg < 179 ? activeTool.angleDeg : 60;
       halfTan = Math.tan(((ang * 0.5) * Math.PI) / 180);
     }
 
@@ -423,9 +428,9 @@ export class Viewport3D {
           if (d > toolR + 1e-6) continue;
 
           let dzOff = 0;
-          if (this.simTool.type === 'ball') {
+          if (activeTool.type === 'ball') {
             dzOff = toolR - Math.sqrt(Math.max(0, toolR * toolR - d * d));
-          } else if (this.simTool.type === 'vbit' && halfTan > 1e-6) {
+          } else if (activeTool.type === 'vbit' && halfTan > 1e-6) {
             dzOff = d / halfTan;
           }
           const rem = Math.max(0, hZ + z + dzOff);
@@ -456,7 +461,7 @@ export class Viewport3D {
         const bx = this.tlData[base] + (this.tlData[base + 3] - this.tlData[base]) * endT;
         const by = this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * endT;
         const bz = this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * endT;
-        this.carveLiveInterval(ax, ay, az, bx, by, bz, bounds);
+        this.carveLiveInterval(ax, ay, az, bx, by, bz, this.tlToolNums[this.liveCarveSegIdx], bounds);
       }
       if (endT >= 1 - 1e-9) {
         this.liveCarveSegIdx++;
@@ -513,6 +518,7 @@ export class Viewport3D {
           this.tlData[base] + (this.tlData[base + 3] - this.tlData[base]) * endT,
           this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * endT,
           this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * endT,
+          this.tlToolNums[this.liveCarveSegIdx],
           bounds
         );
       }
@@ -832,11 +838,24 @@ export class Viewport3D {
     this.requestRender();
   }
 
-  renderSimulation(sim: SimResult, tool?: { type: string; diameterMm: number; angleDeg?: number }): void {
+  renderSimulation(
+    sim: SimResult,
+    tool?: { type: string; diameterMm: number; angleDeg?: number },
+    toolsByNum?: Record<number, { type: string; diameterMm: number; angleDeg?: number }>
+  ): void {
     this.clear();
     this.lastSim = sim;
     if (tool) {
       this.simTool = tool;
+    }
+    this.simToolsByNum.clear();
+    if (toolsByNum) {
+      for (const [k, v] of Object.entries(toolsByNum)) {
+        const num = Number(k);
+        if (Number.isFinite(num) && num > 0 && v) {
+          this.simToolsByNum.set(num, v);
+        }
+      }
     }
 
     const { cols, rows, stock } = sim;
@@ -904,6 +923,7 @@ export class Viewport3D {
 
     const totalSegs = rapidSegs + pathSegs;
     this.tlData = new Float64Array(totalSegs * 9);
+    this.tlToolNums = new Int32Array(totalSegs);
     this.tlCount = 0;
 
     const rapidVerts = new Float32Array(rapidSegs * 6);
@@ -978,6 +998,7 @@ export class Viewport3D {
         this.tlData[base + 6] = isRapid ? 1 : 0;
         this.tlData[base + 7] = tCursor;
         this.tlData[base + 8] = tCursor + segDur;
+        this.tlToolNums[this.tlCount] = poly.toolNumber ?? 0;
         this.tlCount++;
         tCursor += segDur;
       }

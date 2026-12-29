@@ -17,7 +17,7 @@ type wsClient struct {
 }
 
 func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
-	patterns := []string{"wails.localhost", "127.0.0.1:*", "localhost:*"}
+	patterns := []string{"wails", "wails.*", "wails.localhost", "wails.localhost:*", "127.0.0.1:*", "localhost:*"}
 	if r.Host != "" {
 		patterns = append(patterns, r.Host)
 	}

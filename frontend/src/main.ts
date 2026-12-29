@@ -406,15 +406,27 @@ async function parseAndSimulate(play = false): Promise<void> {
   }
   try {
     const tool = getActiveSimTool();
+    const toolsByNum: Record<number, { type: string; diameterMm: number; angleDeg?: number; fluteLengthMm?: number }> = {};
+    for (const lt of loadedTools) {
+      if (lt.number > 0) {
+        toolsByNum[lt.number] = {
+          type: lt.type,
+          diameterMm: lt.diameterMm,
+          angleDeg: lt.angleDeg,
+          fluteLengthMm: lt.fluteLengthMm,
+        };
+      }
+    }
     const data = await postJSON('/api/gcode/parse', {
       gcode,
       stock: getActiveStock(),
       toolRadiusMm: tool.diameterMm * 0.5,
       tool,
+      tools: toolsByNum,
       limits: activeProfile?.limits,
     });
     const sim: SimResult = data.simulation;
-    simViewport.renderSimulation(sim, tool);
+    simViewport.renderSimulation(sim, tool, toolsByNum);
     simDirty = false;
     lastGouges = sim.gougeWarnings?.length ?? 0;
     const breakage = sim.breakageWarnings?.length ?? 0;
@@ -2141,6 +2153,14 @@ function renderToolSelects(): void {
     }
   }
 
+  document.querySelectorAll<HTMLSelectElement>('.cam-layer-tool').forEach((sel) => {
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">Default Tool</option>${allOpts}`;
+    if (prev && loadedTools.some((t) => t.id === prev)) {
+      sel.value = prev;
+    }
+  });
+
   renderToolList();
 }
 
@@ -2339,11 +2359,33 @@ function isHiddenByDefaultLayer(layer: string, color: string): boolean {
   return false;
 }
 
-function renderLayerCheckboxes(shapes: ImportedShape[]): void {
+interface LayerOpConfig {
+  key: string;
+  enabled: boolean;
+  op: string;
+  toolId: string;
+  depth: string;
+}
+
+function shapeLayerKey(sh: ImportedShape): string {
+  return `${sh.layer || 'default'}|${sh.color || '#000000'}`;
+}
+
+function readLayerOpsFromUI(): LayerOpConfig[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('.cam-layer-row')).map((row) => ({
+    key: row.dataset.layerKey || '',
+    enabled: (row.querySelector('.cam-layer-chk') as HTMLInputElement).checked,
+    op: (row.querySelector('.cam-layer-op') as HTMLSelectElement).value,
+    toolId: (row.querySelector('.cam-layer-tool') as HTMLSelectElement).value,
+    depth: (row.querySelector('.cam-layer-depth') as HTMLInputElement).value.trim(),
+  }));
+}
+
+function renderLayerCheckboxes(shapes: ImportedShape[], savedOps?: LayerOpConfig[]): void {
   const container = document.getElementById('cam-layers')!;
   const groups = new Map<string, { key: string; label: string; count: number; white: boolean }>();
   for (const sh of shapes) {
-    const key = `${sh.layer || 'default'}|${sh.color || '#000000'}`;
+    const key = shapeLayerKey(sh);
     const existing = groups.get(key);
     if (existing) {
       existing.count++;
@@ -2352,14 +2394,84 @@ function renderLayerCheckboxes(shapes: ImportedShape[]): void {
       groups.set(key, { key, label, count: 1, white: isHiddenByDefaultLayer(sh.layer, sh.color) });
     }
   }
-  container.innerHTML = Array.from(groups.values())
-    .map(
-      (g) => `<label style="display:flex; align-items:center; gap:6px; cursor:pointer;">
-        <input type="checkbox" class="cam-layer-chk" value="${escapeHTML(g.key)}" ${g.white ? '' : 'checked'} style="width:auto;" />
-        <span>${escapeHTML(g.label)} (${g.count})</span>
-      </label>`
-    )
+
+  const savedByKey = new Map<string, LayerOpConfig>();
+  const ordered: { key: string; label: string; count: number; white: boolean }[] = [];
+  if (Array.isArray(savedOps)) {
+    for (const s of savedOps) {
+      savedByKey.set(s.key, s);
+      const grp = groups.get(s.key);
+      if (grp) {
+        ordered.push(grp);
+        groups.delete(s.key);
+      }
+    }
+  }
+  for (const grp of groups.values()) ordered.push(grp);
+
+  const toolOpts = loadedTools
+    .map((t) => `<option value="${escapeHTML(t.id)}">T${t.number}: ${escapeHTML(t.name)} (${t.diameterMm}mm)</option>`)
     .join('');
+
+  container.innerHTML = '';
+  for (const g of ordered) {
+    const saved = savedByKey.get(g.key);
+    const row = document.createElement('div');
+    row.className = 'cam-layer-row';
+    row.dataset.layerKey = g.key;
+    row.innerHTML = `
+      <div class="cam-layer-head">
+        <label class="cam-layer-title">
+          <input type="checkbox" class="cam-layer-chk" value="${escapeHTML(g.key)}" ${(saved ? saved.enabled : !g.white) ? 'checked' : ''} style="width:auto;" />
+          <span title="${escapeHTML(g.label)} (${g.count})">${escapeHTML(g.label)} (${g.count})</span>
+        </label>
+        <div class="cam-layer-order">
+          <button type="button" class="btn btn-icon cam-layer-up" title="Move layer up">↑</button>
+          <button type="button" class="btn btn-icon cam-layer-down" title="Move layer down">↓</button>
+        </div>
+      </div>
+      <div class="cam-layer-controls">
+        <select class="cam-layer-op" title="Operation override">
+          <option value="">Default Op</option>
+          <option value="profile-outside">Profile (Outside)</option>
+          <option value="profile-inside">Profile (Inside)</option>
+          <option value="profile-on">On Path (Engrave)</option>
+          <option value="pocket">Pocket</option>
+          <option value="facing">Facing</option>
+          <option value="drill">Drill</option>
+          <option value="vcarve">V-Carve</option>
+        </select>
+        <select class="cam-layer-tool" title="Tool override">
+          <option value="">Default Tool</option>
+          ${toolOpts}
+        </select>
+        <input type="number" class="cam-layer-depth" step="0.5" min="0" placeholder="Depth" title="Target depth override (mm)" />
+      </div>
+    `;
+    const opSel = row.querySelector('.cam-layer-op') as HTMLSelectElement;
+    const toolSel = row.querySelector('.cam-layer-tool') as HTMLSelectElement;
+    const depthIn = row.querySelector('.cam-layer-depth') as HTMLInputElement;
+    if (saved?.op) opSel.value = saved.op;
+    if (saved?.toolId && loadedTools.some((t) => t.id === saved.toolId)) toolSel.value = saved.toolId;
+    if (saved?.depth) depthIn.value = saved.depth;
+
+    row.querySelector('.cam-layer-up')!.addEventListener('click', () => {
+      if (row.previousElementSibling) {
+        container.insertBefore(row, row.previousElementSibling);
+        markActiveProjectDirty();
+      }
+    });
+    row.querySelector('.cam-layer-down')!.addEventListener('click', () => {
+      if (row.nextElementSibling) {
+        container.insertBefore(row.nextElementSibling, row);
+        markActiveProjectDirty();
+      }
+    });
+    row.querySelectorAll('input, select').forEach((el) => {
+      el.addEventListener('change', () => markActiveProjectDirty());
+    });
+    container.appendChild(row);
+  }
 }
 
 designViewport.setStockVisible(false);
@@ -2598,12 +2710,9 @@ async function generateVectorToolpath(): Promise<void> {
     log('Import an SVG or DXF file first');
     return;
   }
-  const activeKeys = new Set(
-    Array.from(document.querySelectorAll<HTMLInputElement>('.cam-layer-chk:checked')).map((el) => el.value)
-  );
-  let selectedShapes = baseShapes.filter((s) =>
-    activeKeys.has(`${s.layer || 'default'}|${s.color || '#000000'}`)
-  );
+  const layerConfigs = readLayerOpsFromUI().filter((cfg) => cfg.enabled);
+  const activeKeys = new Set(layerConfigs.map((cfg) => cfg.key));
+  let selectedShapes = baseShapes.filter((s) => activeKeys.has(shapeLayerKey(s)));
   if (selectedShapes.length === 0) {
     log('Select at least one layer/color to cut');
     return;
@@ -2638,53 +2747,107 @@ async function generateVectorToolpath(): Promise<void> {
       return;
     }
   }
-  const opVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
-  const depth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
-  const selectedTool = loadedTools.find((t) => t.id === camToolSelect.value);
-  const diam = selectedTool?.diameterMm ?? 6.35;
-  const feed = parseFloat((document.getElementById('cam-feed') as HTMLInputElement).value) || 800;
-  const plunge = parseFloat((document.getElementById('cam-plunge') as HTMLInputElement).value) || 200;
-  const stepdown = parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(depth, 3);
+  const defaultOpVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
+  const defaultDepth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
+  const defaultTool = loadedTools.find((t) => t.id === camToolSelect.value);
+  const defaultFeed = parseFloat((document.getElementById('cam-feed') as HTMLInputElement).value) || 800;
+  const defaultPlunge = parseFloat((document.getElementById('cam-plunge') as HTMLInputElement).value) || 200;
+  const defaultStepdown = parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(defaultDepth, 3);
   const tabCount = parseInt((document.getElementById('cam-tab-count') as HTMLInputElement).value, 10) || 0;
   const tabWidth = parseFloat((document.getElementById('cam-tab-width') as HTMLInputElement).value) || 4;
   const rampLengthMm = parseFloat((document.getElementById('cam-ramp') as HTMLInputElement).value) || 0;
-
-  const shapeIds = selectedShapes.map((s) => s.id);
-  const kind =
-    opVal === 'pocket'
-      ? 'pocket'
-      : opVal === 'facing'
-        ? 'facing'
-        : opVal === 'drill'
-          ? 'drill'
-          : opVal === 'vcarve'
-            ? 'vcarve'
-            : 'profile';
-  const profileSide =
-    opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
   const climb = (document.getElementById('cam-climb') as HTMLInputElement).checked;
   const restRoughDiamMm = parseFloat((document.getElementById('cam-rest-diam') as HTMLInputElement).value) || 0;
   const fillet = (document.getElementById('cam-fillet') as HTMLSelectElement).value;
 
-  let facingW = 0;
-  let facingH = 0;
-  if (kind === 'facing') {
-    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
-    for (const sh of selectedShapes) {
-      for (const p of sh.points || []) {
-        if (p.x < minX) minX = p.x;
-        if (p.x > maxX) maxX = p.x;
-        if (p.y < minY) minY = p.y;
-        if (p.y > maxY) maxY = p.y;
+  const shapesByLayer = new Map<string, ImportedShape[]>();
+  for (const sh of selectedShapes) {
+    const k = shapeLayerKey(sh);
+    const list = shapesByLayer.get(k);
+    if (list) list.push(sh);
+    else shapesByLayer.set(k, [sh]);
+  }
+
+  const operations: Record<string, any>[] = [];
+  for (const cfg of layerConfigs) {
+    const layerShapes = shapesByLayer.get(cfg.key);
+    if (!layerShapes || layerShapes.length === 0) continue;
+
+    const opVal = cfg.op || defaultOpVal;
+    const depthOverride = parseFloat(cfg.depth);
+    const depth = Number.isFinite(depthOverride) && depthOverride > 0 ? depthOverride : defaultDepth;
+    const useOverrideTool = Boolean(cfg.toolId);
+    const layerTool = useOverrideTool
+      ? loadedTools.find((t) => t.id === cfg.toolId) ?? defaultTool
+      : defaultTool;
+
+    const diam = layerTool?.diameterMm ?? 6.35;
+    const feed = useOverrideTool ? (layerTool?.feedMmPerMin || defaultFeed) : defaultFeed;
+    const plunge = useOverrideTool ? (layerTool?.plungeMmPerMin || defaultPlunge) : defaultPlunge;
+    const stepdown = useOverrideTool
+      ? (layerTool?.stepdownMm || Math.min(depth, 3))
+      : defaultStepdown;
+
+    const kind =
+      opVal === 'pocket'
+        ? 'pocket'
+        : opVal === 'facing'
+          ? 'facing'
+          : opVal === 'drill'
+            ? 'drill'
+            : opVal === 'vcarve'
+              ? 'vcarve'
+              : 'profile';
+    const profileSide =
+      opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
+
+    let facingW = 0;
+    let facingH = 0;
+    if (kind === 'facing') {
+      let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+      for (const sh of layerShapes) {
+        for (const p of sh.points || []) {
+          if (p.x < minX) minX = p.x;
+          if (p.x > maxX) maxX = p.x;
+          if (p.y < minY) minY = p.y;
+          if (p.y > maxY) maxY = p.y;
+        }
+      }
+      if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
+        facingW = maxX - minX;
+        facingH = maxY - minY;
+      } else {
+        facingW = getActiveStock().widthX;
+        facingH = getActiveStock().depthY;
       }
     }
-    if (Number.isFinite(minX) && maxX > minX && maxY > minY) {
-      facingW = maxX - minX;
-      facingH = maxY - minY;
-    } else {
-      facingW = getActiveStock().widthX;
-      facingH = getActiveStock().depthY;
-    }
+
+    operations.push({
+      kind,
+      profileSide,
+      shapeIds: layerShapes.map((s) => s.id),
+      widthMm: facingW,
+      heightMm: facingH,
+      targetDepthMm: depth,
+      rampLengthMm,
+      climb,
+      restRoughDiamMm,
+      fillet,
+      tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
+      tool: {
+        number: layerTool?.number ?? 1,
+        name: layerTool?.name ?? `${diam}mm`,
+        type: layerTool?.type ?? 'flat',
+        diameterMm: diam,
+        fluteLengthMm: layerTool?.fluteLengthMm ?? 20,
+        angleDeg: layerTool?.angleDeg ?? 0,
+        stepdownMm: stepdown,
+        stepoverPct: layerTool?.stepoverPct ?? 50,
+        feedMmPerMin: feed,
+        plungeMmPerMin: plunge,
+        spindleRpm: layerTool?.spindleRpm ?? 14000,
+      },
+    });
   }
 
   const safeZ = activeProfile?.safeZ ?? 10;
@@ -2695,38 +2858,13 @@ async function generateVectorToolpath(): Promise<void> {
       job: {
         safeZ,
         shapes: selectedShapes,
-        operations: [{
-          kind,
-          profileSide,
-          shapeIds,
-          widthMm: facingW,
-          heightMm: facingH,
-          targetDepthMm: depth,
-          rampLengthMm,
-          climb,
-          restRoughDiamMm,
-          fillet,
-          tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
-          tool: {
-            number: selectedTool?.number ?? 1,
-            name: selectedTool?.name ?? `${diam}mm`,
-            type: selectedTool?.type ?? 'flat',
-            diameterMm: diam,
-            fluteLengthMm: selectedTool?.fluteLengthMm ?? 20,
-            angleDeg: selectedTool?.angleDeg ?? 0,
-            stepdownMm: stepdown,
-            stepoverPct: selectedTool?.stepoverPct ?? 50,
-            feedMmPerMin: feed,
-            plungeMmPerMin: plunge,
-            spindleRpm: selectedTool?.spindleRpm ?? 14000,
-          },
-        }],
+        operations,
       },
       stock: getActiveStock(),
     });
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     applyDesignSimulation(res.simulation, 'Toolpath Ready');
-    log(`Generated ${countLines(res.gcode)} lines of G-code`);
+    log(`Generated ${countLines(res.gcode)} lines of G-code (${operations.length} operation${operations.length === 1 ? '' : 's'})`);
     markActiveProjectDirty();
     updateControlStates();
   } catch (err) {
@@ -3468,7 +3606,8 @@ function syncStockInputsFromProject(p: ProjectWorkspace): void {
 }
 
 function captureParamsFromUI(): Record<string, any> {
-  const checkedLayers = Array.from(document.querySelectorAll<HTMLInputElement>('.cam-layer-chk:checked')).map((el) => el.value);
+  const layerOps = readLayerOpsFromUI();
+  const checkedLayers = layerOps.filter((l) => l.enabled).map((l) => l.key);
   return {
     camToolId: camToolSelect.value,
     camOp: (document.getElementById('cam-op') as HTMLSelectElement).value,
@@ -3483,6 +3622,7 @@ function captureParamsFromUI(): Record<string, any> {
     camFillet: (document.getElementById('cam-fillet') as HTMLSelectElement).value,
     camClimb: (document.getElementById('cam-climb') as HTMLInputElement).checked,
     checkedLayers,
+    layerOps,
     trScale: valNum('tr-scale', 1),
     trRot: valNum('tr-rot', 0),
     trTx: valNum('tr-tx', 0),
@@ -3523,7 +3663,9 @@ function restoreParamsToUI(params?: Record<string, any>): void {
   if (params.camRestDiam != null) setVal('cam-rest-diam', params.camRestDiam);
   if (params.camFillet != null) setVal('cam-fillet', params.camFillet);
   (document.getElementById('cam-climb') as HTMLInputElement).checked = Boolean(params.camClimb);
-  if (Array.isArray(params.checkedLayers)) {
+  if (Array.isArray(params.layerOps) && importedShapes.length > 0) {
+    renderLayerCheckboxes(importedShapes, params.layerOps);
+  } else if (Array.isArray(params.checkedLayers)) {
     const allowed = new Set<string>(params.checkedLayers);
     document.querySelectorAll<HTMLInputElement>('.cam-layer-chk').forEach((chk) => {
       chk.checked = allowed.has(chk.value);

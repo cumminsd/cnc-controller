@@ -342,6 +342,27 @@ func TestWebSocketOriginCheck(t *testing.T) {
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("expected cross-origin /ws to return 403, got %d", resp.StatusCode)
 	}
+
+	// Wails desktop origins must be allowed to upgrade.
+	for _, origin := range []string{"wails://wails", "wails://wails.localhost"} {
+		wReq, err := http.NewRequest(http.MethodGet, ts.URL+"/ws", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wReq.Header.Set("Connection", "Upgrade")
+		wReq.Header.Set("Upgrade", "websocket")
+		wReq.Header.Set("Sec-WebSocket-Version", "13")
+		wReq.Header.Set("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+		wReq.Header.Set("Origin", origin)
+		wResp, err := http.DefaultClient.Do(wReq)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = wResp.Body.Close()
+		if wResp.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("expected /ws with Origin %q to upgrade (101), got %d", origin, wResp.StatusCode)
+		}
+	}
 }
 
 type mockUpdaterHTTP func(*http.Request) (*http.Response, error)
@@ -407,5 +428,45 @@ func TestUpdaterApplyHTTP(t *testing.T) {
 	srv.Handler().ServeHTTP(rec2, httptest.NewRequest(http.MethodPost, "/api/updater/apply", nil))
 	if rec2.Code != http.StatusOK || !strings.Contains(rec2.Body.String(), `"updated":true`) {
 		t.Fatalf("expected 200 updated=true, got %d: %s", rec2.Code, rec2.Body.String())
+	}
+}
+
+func TestParseGCodeMultiToolSimulation(t *testing.T) {
+	srv := newTestServer(t)
+	payload, _ := json.Marshal(map[string]any{
+		"gcode": "G21 G90\nT1 M6\nG0 X10 Y10 Z5\nG1 Z-2 F200\nG1 X20 F600\nT2 M6\nG0 X30 Y10 Z5\nG1 Z-2 F200\nG1 X40 F600\nM30\n",
+		"stock": map[string]any{"widthX": 60, "depthY": 40, "heightZ": 10, "resolutionMm": 1},
+		"tool":  map[string]any{"type": "flat", "diameterMm": 3.0},
+		"tools": map[string]any{
+			"1": map[string]any{"type": "flat", "diameterMm": 3.0},
+			"2": map[string]any{"type": "vbit", "diameterMm": 12.7, "angleDeg": 60},
+		},
+	})
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/gcode/parse", bytes.NewReader(payload)))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("POST /api/gcode/parse status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	var out struct {
+		Simulation struct {
+			Toolpaths []struct {
+				ToolNumber int `json:"toolNumber"`
+			} `json:"toolpaths"`
+		} `json:"simulation"`
+	}
+	if err := json.NewDecoder(rec.Body).Decode(&out); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	seenT1, seenT2 := false, false
+	for _, tp := range out.Simulation.Toolpaths {
+		if tp.ToolNumber == 1 {
+			seenT1 = true
+		}
+		if tp.ToolNumber == 2 {
+			seenT2 = true
+		}
+	}
+	if !seenT1 || !seenT2 {
+		t.Fatalf("expected polylines tagged with toolNumber 1 and 2, got %+v", out.Simulation.Toolpaths)
 	}
 }

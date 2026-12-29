@@ -36,6 +36,7 @@ type Point3D struct {
 // Polyline represents one G-code segment's rendered path.
 type Polyline struct {
 	LineNumber  int       `json:"lineNumber"`
+	ToolNumber  int       `json:"toolNumber,omitempty"`
 	Kind        MoveKind  `json:"kind"`
 	DurationSec float64   `json:"durationSec"`
 	Points      []Point3D `json:"points"`
@@ -137,12 +138,14 @@ func SimulateWithToolsContext(ctx context.Context, prog gcode.Program, stock Sto
 	gougedLines := make(map[int]bool)
 	breakageLines := make(map[int]bool)
 	activeTool := tool
+	activeToolNum := 0
 
 	for i, seg := range prog.Segments {
 		if i&255 == 0 && ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		if seg.Type == gcode.SegToolChange {
+			activeToolNum = seg.ToolNumber
 			if next, ok := toolsByNumber[seg.ToolNumber]; ok && next.DiameterMM > 0 {
 				activeTool = next
 			}
@@ -162,6 +165,7 @@ func SimulateWithToolsContext(ctx context.Context, prog gcode.Program, stock Sto
 
 		poly := Polyline{
 			LineNumber:  seg.LineNumber,
+			ToolNumber:  activeToolNum,
 			Kind:        kind,
 			DurationSec: seg.DurationSec,
 			Points:      make([]Point3D, len(pts)),

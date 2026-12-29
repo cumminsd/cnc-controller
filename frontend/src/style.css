@@ -385,3 +385,24 @@ body:has(.workspace[data-mode="run"]) .topbar { border-bottom: 2px solid #16a34a
   background: var(--accent); border-color: var(--accent-border); color: #fff; font-weight: 600;
 }
 .settings-pane { display: flex; flex-direction: column; gap: 10px; overflow-y: auto; min-height: 0; }
+
+.cam-layer-row {
+  display: flex; flex-direction: column; gap: 5px;
+  padding: 6px 8px; border-radius: 6px;
+  background: var(--bg-panel); border: 1px solid var(--border);
+}
+.cam-layer-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+}
+.cam-layer-title {
+  display: flex; align-items: center; gap: 6px; cursor: pointer;
+  min-width: 0; flex: 1; font-weight: 600; font-size: 12px;
+}
+.cam-layer-title span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cam-layer-order { display: flex; gap: 3px; flex-shrink: 0; }
+.cam-layer-controls {
+  display: grid; grid-template-columns: 1fr 1fr 64px; gap: 4px;
+}
+.cam-layer-controls select, .cam-layer-controls input {
+  font-size: 11px; padding: 3px 5px; min-width: 0;
+}

@@ -94,12 +94,13 @@ func (s *Server) finalizeAndSimulate(
 }
 
 type parseRequest struct {
-	GCode        string          `json:"gcode"`
-	Stock        sim.Stock       `json:"stock"`
-	ToolRadiusMM float64         `json:"toolRadiusMm"`
-	Tool         sim.ToolProfile `json:"tool"`
-	Limits       machine.Limits  `json:"limits"`
-	WCO          machine.Axes    `json:"wco"`
+	GCode        string                  `json:"gcode"`
+	Stock        sim.Stock               `json:"stock"`
+	ToolRadiusMM float64                 `json:"toolRadiusMm"`
+	Tool         sim.ToolProfile         `json:"tool"`
+	Tools        map[int]sim.ToolProfile `json:"tools,omitempty"`
+	Limits       machine.Limits          `json:"limits"`
+	WCO          machine.Axes            `json:"wco"`
 }
 
 func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
@@ -126,7 +127,25 @@ func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
 			tool.Type = "flat"
 		}
 	}
-	simRes, err := sim.SimulateWithToolContext(r.Context(), prog, req.Stock, tool)
+	toolsByNum := make(map[int]sim.ToolProfile)
+	if s.cfg.Tools != nil {
+		if list, listErr := s.cfg.Tools.List(); listErr == nil {
+			for _, t := range list {
+				toolsByNum[t.Number] = sim.ToolProfile{
+					Type:          string(t.Type),
+					DiameterMM:    t.DiameterMM,
+					AngleDeg:      t.AngleDeg,
+					FluteLengthMM: t.FluteLengthMM,
+				}
+			}
+		}
+	}
+	for num, prof := range req.Tools {
+		if prof.DiameterMM > 0 {
+			toolsByNum[num] = prof
+		}
+	}
+	simRes, err := sim.SimulateWithToolsContext(r.Context(), prog, req.Stock, tool, toolsByNum)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
