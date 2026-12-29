@@ -4,6 +4,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 const STOCK_UNCUT_RGB = [0.68, 0.53, 0.35] as const;
 const GRID_LARGE_MM = 800;
 const GRID_MED_MM = 350;
+const TOOL_COLORS = ['#f59e0b', '#38bdf8', '#a855f7', '#ec4899', '#14b8a6', '#eab308'] as const;
 
 export interface SimPoint {
   x: number;
@@ -111,9 +112,13 @@ export class Viewport3D {
   private liveCarveSegIdx = 0;
   private liveCarveT = 0;
   private liveKeyframes: { segIdx: number; heights: Float32Array }[] = [];
-  private pathColorAttr: THREE.BufferAttribute | null = null;
-  private pathBaseColors: Float32Array | null = null;
-  private pathLineVertEnds: { line: number; vertEnd: number }[] = [];
+  private pathToolBatches: {
+    toolNumber: number;
+    colorAttr: THREE.BufferAttribute;
+    baseColors: Float32Array;
+    lineVertEnds: { line: number; vertEnd: number }[];
+  }[] = [];
+  private toolNumbers: number[] = [];
   private pathMat = new THREE.LineBasicMaterial({ vertexColors: true });
   private needsRender = true;
   private rafScheduled = false;
@@ -227,6 +232,12 @@ export class Viewport3D {
       this.tlData[base + 1] + (this.tlData[base + 4] - this.tlData[base + 1]) * t,
       this.tlData[base + 2] + (this.tlData[base + 5] - this.tlData[base + 2]) * t
     );
+    this.setSpindleColorForTool(this.tlToolNums[this.segCursor]);
+  }
+
+  private setSpindleColorForTool(toolNum: number): void {
+    const mat = this.spindleMesh.material as THREE.MeshStandardMaterial;
+    mat.color.set(this.getToolColor(toolNum));
   }
 
   private animate = (): void => {
@@ -727,15 +738,15 @@ export class Viewport3D {
   clear(): void {
     this.stopPlayback();
     this.tlData = new Float64Array(0);
+    this.tlToolNums = new Int32Array(0);
     this.tlCount = 0;
+    this.pathToolBatches = [];
+    this.toolNumbers = [];
     this.timelineTotalSec = 0;
     this.lastSim = null;
     this.simStockMesh = null;
     this.simCurrentHeights = null;
     this.liveKeyframes = [];
-    this.pathColorAttr = null;
-    this.pathBaseColors = null;
-    this.pathLineVertEnds = [];
     this.currentDoneLine = 0;
     this.maxStreamedLine = 0;
     this.actualPolyCursor = 0;
@@ -779,16 +790,36 @@ export class Viewport3D {
     return this.currentDoneLine;
   }
 
+  public getToolNumbers(): number[] {
+    return [...this.toolNumbers];
+  }
+
+  public getToolColor(toolNum: number): string {
+    const idx = this.toolNumbers.indexOf(toolNum);
+    return TOOL_COLORS[(idx >= 0 ? idx : 0) % TOOL_COLORS.length];
+  }
+
+  public setHiddenTools(hidden: Set<number>): void {
+    for (const child of this.pathGroup.children) {
+      const tNum = Number(child.userData?.toolNumber ?? 0);
+      child.visible = !hidden.has(tNum);
+    }
+    for (const child of this.rapidGroup.children) {
+      const tNum = Number(child.userData?.toolNumber ?? 0);
+      child.visible = !hidden.has(tNum);
+    }
+    this.requestRender();
+  }
+
   setStreamProgress(currentLine: number): void {
     if (!this.lastSim || currentLine === this.currentDoneLine) return;
-    if (!this.pathColorAttr || !this.pathBaseColors || this.pathLineVertEnds.length === 0) {
+    if (this.pathToolBatches.length === 0) {
       this.currentDoneLine = currentLine;
       return;
     }
 
-    const findVertEnd = (line: number): number => {
-      if (line <= 0) return 0;
-      const arr = this.pathLineVertEnds;
+    const findVertEnd = (arr: { line: number; vertEnd: number }[], line: number): number => {
+      if (line <= 0 || arr.length === 0) return 0;
       let lo = 0;
       let hi = arr.length - 1;
       let ans = 0;
@@ -804,38 +835,45 @@ export class Viewport3D {
       return ans;
     };
 
-    const prevEnd = findVertEnd(this.currentDoneLine);
-    const nextEnd = findVertEnd(currentLine);
+    const prevLine = this.currentDoneLine;
     this.currentDoneLine = currentLine;
-    if (prevEnd === nextEnd) return;
-
-    const arr = this.pathColorAttr.array as Float32Array;
-    const base = this.pathBaseColors;
     const doneR = 0.392; // 0x64 / 255
     const doneG = 0.455; // 0x74 / 255
     const doneB = 0.545; // 0x8b / 255
 
-    const startV = Math.min(prevEnd, nextEnd);
-    const endV = Math.max(prevEnd, nextEnd);
-    if (nextEnd > prevEnd) {
-      for (let v = startV; v < endV; v++) {
-        const off = v * 3;
-        arr[off] = doneR;
-        arr[off + 1] = doneG;
-        arr[off + 2] = doneB;
+    let anyUpdated = false;
+    for (const batch of this.pathToolBatches) {
+      const prevEnd = findVertEnd(batch.lineVertEnds, prevLine);
+      const nextEnd = findVertEnd(batch.lineVertEnds, currentLine);
+      if (prevEnd === nextEnd) continue;
+
+      const arr = batch.colorAttr.array as Float32Array;
+      const base = batch.baseColors;
+      const startV = Math.min(prevEnd, nextEnd);
+      const endV = Math.max(prevEnd, nextEnd);
+      if (nextEnd > prevEnd) {
+        for (let v = startV; v < endV; v++) {
+          const off = v * 3;
+          arr[off] = doneR;
+          arr[off + 1] = doneG;
+          arr[off + 2] = doneB;
+        }
+      } else {
+        for (let v = startV; v < endV; v++) {
+          const off = v * 3;
+          arr[off] = base[off];
+          arr[off + 1] = base[off + 1];
+          arr[off + 2] = base[off + 2];
+        }
       }
-    } else {
-      for (let v = startV; v < endV; v++) {
-        const off = v * 3;
-        arr[off] = base[off];
-        arr[off + 1] = base[off + 1];
-        arr[off + 2] = base[off + 2];
-      }
+      batch.colorAttr.clearUpdateRanges();
+      batch.colorAttr.addUpdateRange(startV * 3, (endV - startV) * 3);
+      batch.colorAttr.needsUpdate = true;
+      anyUpdated = true;
     }
-    this.pathColorAttr.clearUpdateRanges();
-    this.pathColorAttr.addUpdateRange(startV * 3, (endV - startV) * 3);
-    this.pathColorAttr.needsUpdate = true;
-    this.requestRender();
+    if (anyUpdated) {
+      this.requestRender();
+    }
   }
 
   renderSimulation(
@@ -911,38 +949,74 @@ export class Viewport3D {
       this.stockGroup.add(mesh);
     }
 
-    // Pre-count segments for flat typed-array timeline and single vertex-colored path batch.
-    let rapidSegs = 0;
-    let pathSegs = 0;
+    // Pre-count segments per toolNumber for flat typed-array timeline and per-tool path batches.
+    const rapidSegsByTool = new Map<number, number>();
+    const pathSegsByTool = new Map<number, number>();
+    const distinctTools: number[] = [];
+    const seenTools = new Set<number>();
+    let totalSegs = 0;
+
     for (const poly of sim.toolpaths) {
       if (poly.points.length < 2) continue;
       const n = poly.points.length - 1;
-      if (poly.kind === 'rapid') rapidSegs += n;
-      else pathSegs += n;
+      const tNum = poly.toolNumber ?? 0;
+      totalSegs += n;
+      if (!seenTools.has(tNum)) {
+        seenTools.add(tNum);
+        if (tNum > 0) distinctTools.push(tNum);
+      }
+      const targetMap = poly.kind === 'rapid' ? rapidSegsByTool : pathSegsByTool;
+      targetMap.set(tNum, (targetMap.get(tNum) || 0) + n);
     }
+    this.toolNumbers = distinctTools;
 
-    const totalSegs = rapidSegs + pathSegs;
     this.tlData = new Float64Array(totalSegs * 9);
     this.tlToolNums = new Int32Array(totalSegs);
     this.tlCount = 0;
 
-    const rapidVerts = new Float32Array(rapidSegs * 6);
-    const pathVerts = new Float32Array(pathSegs * 6);
-    const pathColors = new Float32Array(pathSegs * 6);
-    const lineBounds: { line: number; vertEnd: number }[] = [];
+    const rapidBuffers = new Map<number, { verts: Float32Array; off: number }>();
+    for (const [tNum, cnt] of rapidSegsByTool) {
+      rapidBuffers.set(tNum, { verts: new Float32Array(cnt * 6), off: 0 });
+    }
+    const pathBuffers = new Map<
+      number,
+      {
+        verts: Float32Array;
+        colors: Float32Array;
+        off: number;
+        vertCount: number;
+        lineBounds: { line: number; vertEnd: number }[];
+      }
+    >();
+    for (const [tNum, cnt] of pathSegsByTool) {
+      pathBuffers.set(tNum, {
+        verts: new Float32Array(cnt * 6),
+        colors: new Float32Array(cnt * 6),
+        off: 0,
+        vertCount: 0,
+        lineBounds: [],
+      });
+    }
 
-    let rOff = 0;
-    let pOff = 0;
-    let pVertCount = 0;
+    const problemLines = new Set<number>();
+    if (sim.breakageWarnings) {
+      for (const w of sim.breakageWarnings) problemLines.add(w.lineNumber);
+    }
+    if (sim.gougeWarnings) {
+      for (const w of sim.gougeWarnings) problemLines.add(w.lineNumber);
+    }
+
     let tCursor = 0;
 
     for (const poly of sim.toolpaths) {
       const pts = poly.points;
       if (pts.length < 2) continue;
       const isRapid = poly.kind === 'rapid';
-      const cr = poly.kind === 'plunge' ? 0.976 : 0.133;
-      const cg = poly.kind === 'plunge' ? 0.451 : 0.773;
-      const cb = poly.kind === 'plunge' ? 0.086 : 0.369;
+      const tNum = poly.toolNumber ?? 0;
+      const isProblem = problemLines.has(poly.lineNumber);
+      const cr = isProblem ? 0.98 : poly.kind === 'plunge' ? 0.976 : 0.133;
+      const cg = isProblem ? 0.16 : poly.kind === 'plunge' ? 0.451 : 0.773;
+      const cb = isProblem ? 0.16 : poly.kind === 'plunge' ? 0.086 : 0.369;
 
       let totalLen = 0;
       for (let i = 0; i + 1 < pts.length; i++) {
@@ -950,35 +1024,38 @@ export class Viewport3D {
         const b = pts[i + 1];
         totalLen += Math.hypot(b.x - a.x, b.y - a.y, b.z - a.z);
         if (isRapid) {
-          rapidVerts[rOff++] = a.x;
-          rapidVerts[rOff++] = a.y;
-          rapidVerts[rOff++] = a.z;
-          rapidVerts[rOff++] = b.x;
-          rapidVerts[rOff++] = b.y;
-          rapidVerts[rOff++] = b.z;
+          const rb = rapidBuffers.get(tNum)!;
+          rb.verts[rb.off++] = a.x;
+          rb.verts[rb.off++] = a.y;
+          rb.verts[rb.off++] = a.z;
+          rb.verts[rb.off++] = b.x;
+          rb.verts[rb.off++] = b.y;
+          rb.verts[rb.off++] = b.z;
         } else {
-          pathVerts[pOff] = a.x;
-          pathVerts[pOff + 1] = a.y;
-          pathVerts[pOff + 2] = a.z;
-          pathVerts[pOff + 3] = b.x;
-          pathVerts[pOff + 4] = b.y;
-          pathVerts[pOff + 5] = b.z;
-          pathColors[pOff] = cr;
-          pathColors[pOff + 1] = cg;
-          pathColors[pOff + 2] = cb;
-          pathColors[pOff + 3] = cr;
-          pathColors[pOff + 4] = cg;
-          pathColors[pOff + 5] = cb;
-          pOff += 6;
-          pVertCount += 2;
+          const pb = pathBuffers.get(tNum)!;
+          pb.verts[pb.off] = a.x;
+          pb.verts[pb.off + 1] = a.y;
+          pb.verts[pb.off + 2] = a.z;
+          pb.verts[pb.off + 3] = b.x;
+          pb.verts[pb.off + 4] = b.y;
+          pb.verts[pb.off + 5] = b.z;
+          pb.colors[pb.off] = cr;
+          pb.colors[pb.off + 1] = cg;
+          pb.colors[pb.off + 2] = cb;
+          pb.colors[pb.off + 3] = cr;
+          pb.colors[pb.off + 4] = cg;
+          pb.colors[pb.off + 5] = cb;
+          pb.off += 6;
+          pb.vertCount += 2;
         }
       }
 
       if (!isRapid) {
-        if (lineBounds.length > 0 && lineBounds[lineBounds.length - 1].line === poly.lineNumber) {
-          lineBounds[lineBounds.length - 1].vertEnd = pVertCount;
+        const pb = pathBuffers.get(tNum)!;
+        if (pb.lineBounds.length > 0 && pb.lineBounds[pb.lineBounds.length - 1].line === poly.lineNumber) {
+          pb.lineBounds[pb.lineBounds.length - 1].vertEnd = pb.vertCount;
         } else {
-          lineBounds.push({ line: poly.lineNumber, vertEnd: pVertCount });
+          pb.lineBounds.push({ line: poly.lineNumber, vertEnd: pb.vertCount });
         }
       }
 
@@ -998,26 +1075,41 @@ export class Viewport3D {
         this.tlData[base + 6] = isRapid ? 1 : 0;
         this.tlData[base + 7] = tCursor;
         this.tlData[base + 8] = tCursor + segDur;
-        this.tlToolNums[this.tlCount] = poly.toolNumber ?? 0;
+        this.tlToolNums[this.tlCount] = tNum;
         this.tlCount++;
         tCursor += segDur;
       }
     }
     this.timelineTotalSec = tCursor;
-
-    if (rapidVerts.length > 0) {
-      const rGeo = new THREE.BufferGeometry();
-      rGeo.setAttribute('position', new THREE.BufferAttribute(rapidVerts, 3));
-      this.rapidGroup.add(new THREE.LineSegments(rGeo, this.rapidMat));
+    if (this.tlCount > 0) {
+      this.setSpindleColorForTool(this.tlToolNums[0]);
     }
-    if (pathVerts.length > 0) {
+
+    for (const [tNum, rb] of rapidBuffers) {
+      if (rb.verts.length === 0) continue;
+      const rGeo = new THREE.BufferGeometry();
+      rGeo.setAttribute('position', new THREE.BufferAttribute(rb.verts, 3));
+      const rMesh = new THREE.LineSegments(rGeo, this.rapidMat);
+      rMesh.userData.toolNumber = tNum;
+      this.rapidGroup.add(rMesh);
+    }
+    this.pathToolBatches = [];
+    for (const [tNum, pb] of pathBuffers) {
+      if (pb.verts.length === 0) continue;
       const pGeo = new THREE.BufferGeometry();
-      pGeo.setAttribute('position', new THREE.BufferAttribute(pathVerts, 3));
-      this.pathBaseColors = new Float32Array(pathColors);
-      this.pathColorAttr = new THREE.BufferAttribute(pathColors, 3);
-      pGeo.setAttribute('color', this.pathColorAttr);
-      this.pathLineVertEnds = lineBounds;
-      this.pathGroup.add(new THREE.LineSegments(pGeo, this.pathMat));
+      pGeo.setAttribute('position', new THREE.BufferAttribute(pb.verts, 3));
+      const baseColors = new Float32Array(pb.colors);
+      const colorAttr = new THREE.BufferAttribute(pb.colors, 3);
+      pGeo.setAttribute('color', colorAttr);
+      const pMesh = new THREE.LineSegments(pGeo, this.pathMat);
+      pMesh.userData.toolNumber = tNum;
+      this.pathGroup.add(pMesh);
+      this.pathToolBatches.push({
+        toolNumber: tNum,
+        colorAttr,
+        baseColors,
+        lineVertEnds: pb.lineBounds,
+      });
     }
 
     this.controls.target.set(stock.widthX / 2, stock.depthY / 2, 0);

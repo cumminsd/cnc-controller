@@ -80,9 +80,9 @@ export function renderAppShell(app: HTMLElement): void {
               </label>
             </div>
             <div class="cfg-grid-3">
-              <label class="cfg-field">Width X <input id="stock-w" type="number" step="5" min="1" value="200" /></label>
-              <label class="cfg-field">Depth Y <input id="stock-d" type="number" step="5" min="1" value="200" /></label>
-              <label class="cfg-field">Thick Z <input id="stock-z" type="number" step="1" min="0.5" value="15" /></label>
+              <label class="cfg-field">Width X <input id="stock-w" type="number" step="5" min="5" value="200" /></label>
+              <label class="cfg-field">Depth Y <input id="stock-d" type="number" step="5" min="5" value="200" /></label>
+              <label class="cfg-field">Thick Z <input id="stock-z" type="number" step="1" min="1" value="15" /></label>
             </div>
             <label class="cfg-field">Material <input id="stock-mat" placeholder="e.g. Walnut, Aluminum 6061" value="Plywood / Hardwood" /></label>
           </div>
@@ -112,13 +112,18 @@ export function renderAppShell(app: HTMLElement): void {
   
           <div id="cam-raster-fields" class="ui-section" style="display:none;">
             <span class="ui-section-title">Raster Relief (PNG / JPG)</span>
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <span style="font-size:12px; color:var(--text-secondary);">Roughing Passes (Optional)</span>
+              <button type="button" id="btn-raster-add-rough" class="btn" style="font-size:11px; padding:3px 8px;">+ Rough Bit</button>
+            </div>
+            <div id="raster-rough-list" style="display:flex; flex-direction:column; gap:4px;"></div>
             <label class="cfg-field">Finish Tool
               <select id="raster-tool-select"></select>
             </label>
             <div class="cfg-grid-3">
-              <label class="cfg-field">Width (mm) <input id="raster-width" type="number" step="5" min="1" value="100" /></label>
-              <label class="cfg-field">Height (mm) <input id="raster-height" type="number" step="5" min="1" value="100" /></label>
-              <label class="cfg-field">Max Depth <input id="raster-depth" type="number" step="0.5" min="0.1" value="6.0" /></label>
+              <label class="cfg-field">Width (mm) <input id="raster-width" type="number" step="5" min="5" value="100" /></label>
+              <label class="cfg-field">Height (mm) <input id="raster-height" type="number" step="5" min="5" value="100" /></label>
+              <label class="cfg-field">Max Depth <input id="raster-depth" type="number" step="0.5" min="0.5" value="6.0" /></label>
             </div>
             <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
               <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
@@ -148,7 +153,7 @@ export function renderAppShell(app: HTMLElement): void {
             </div>
             <div class="cfg-grid-2">
               <label class="cfg-field">Stepover (mm) <input id="mesh-stepover" type="number" step="0.5" value="2.0" /></label>
-              <label class="cfg-field">Stepdown (mm) <input id="mesh-stepdown" type="number" step="0.5" value="2.0" /></label>
+              <label class="cfg-field">Stepdown (mm) <input id="mesh-stepdown" type="number" step="0.5" min="0.5" value="2.0" /></label>
             </div>
             <div class="cfg-grid-2">
               <label class="cfg-field">Feed (mm/min) <input id="mesh-feed" type="number" step="100" value="1200" /></label>
@@ -383,11 +388,12 @@ export function renderAppShell(app: HTMLElement): void {
   
       <!-- DESIGN CENTER PANEL -->
       <div class="panel" data-modes="design">
-        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
           <strong>Toolpath Preview</strong>
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
             <input id="design-chk-rapids" type="checkbox" checked style="width:auto;" /> Show Rapids
           </label>
+          <div id="design-tool-filters" class="tool-filter-bar"></div>
           <span id="design-summary" style="font-size:13px; color:var(--text-muted);">Ready</span>
         </div>
         <div id="design-viewport" class="viewport-wrap">
@@ -411,11 +417,12 @@ export function renderAppShell(app: HTMLElement): void {
   
       <!-- SIMULATE CENTER PANEL -->
       <div class="panel" data-modes="sim">
-        <div style="display:flex; align-items:center; gap:14px;">
+        <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
           <strong>Simulation &amp; Material Removal</strong>
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; cursor:pointer; width:auto;">
             <input id="sim-chk-rapids" type="checkbox" style="width:auto;" /> Show Paths
           </label>
+          <div id="sim-tool-filters" class="tool-filter-bar"></div>
           <label style="display:inline-flex; align-items:center; gap:6px; font-size:13px; width:auto;">
             Speed
             <select id="sim-speed" style="width:auto; padding:4px 26px 4px 8px; font-size:12px;">
@@ -536,7 +543,7 @@ export function renderAppShell(app: HTMLElement): void {
               <input id="cam-plunge" type="number" step="25" value="200" />
             </label>
             <label style="font-size:12px;">Stepdown (mm)
-              <input id="cam-stepdown" type="number" step="0.5" value="3.0" />
+              <input id="cam-stepdown" type="number" step="0.5" min="0.5" value="3.0" />
             </label>
             <label style="font-size:12px;">Roughing / Rest Tool (mm, 0 = off)
               <input id="cam-rest-diam" type="number" step="0.5" min="0" value="0" />
@@ -1050,8 +1057,9 @@ export function renderAppShell(app: HTMLElement): void {
             <label class="cfg-field">Flutes <input id="cfg-t-flutes" type="number" min="1" /></label>
             <label class="cfg-field">Material <input id="cfg-t-material" placeholder="Carbide" /></label>
           </div>
-          <div class="cfg-grid-2">
-            <label class="cfg-field">Stepdown (mm) <input id="cfg-t-stepdown" type="number" step="0.25" /></label>
+          <div class="cfg-grid-3">
+            <label class="cfg-field">Stepdown (mm) <input id="cfg-t-stepdown" type="number" step="0.25" min="0.25" /></label>
+            <label class="cfg-field">Max Cut Depth (mm) <input id="cfg-t-maxcut" type="number" step="0.5" min="0" placeholder="Auto" title="Max lateral cut depth before breakage warning (0 = Auto)" /></label>
             <label class="cfg-field">Stepover (%) <input id="cfg-t-stepover" type="number" step="5" /></label>
           </div>
           <div class="cfg-grid-3">
@@ -1084,7 +1092,7 @@ export function renderAppShell(app: HTMLElement): void {
           <ul id="unsaved-close-list" style="margin:0; padding-left:18px; font-size:13px; color:var(--text-primary); display:flex; flex-direction:column; gap:4px;"></ul>
           <div style="display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; margin-top:6px;">
             <button id="btn-close-cancel" class="btn">Cancel</button>
-            <button id="btn-close-discard" class="btn btn-stop">Close Without Saving</button>
+            <button id="btn-close-discard" class="btn btn-stop">Discard and Close</button>
             <button id="btn-close-save-all" class="btn btn-primary">Save All &amp; Close</button>
           </div>
         </div>

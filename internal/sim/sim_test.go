@@ -102,6 +102,43 @@ func TestSimulateBallAndVBitProfilesAndBreakageDetection(t *testing.T) {
 	if len(res.BreakageWarnings) == 0 {
 		t.Fatal("expected breakage warning when moving laterally at 5.0mm depth with 3.175mm bit")
 	}
+
+	// Shallow 0.5mm pass with 1.5mm ball nose on a 1.0mm grid must NOT produce false breakage warnings.
+	shallowProg, err := gcode.Parse(strings.NewReader("G21 G90\nG0 X2 Y2 Z5\nG1 Z-0.5 F200\nG1 X18 F800\nM30\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	shallowRes, err := sim.SimulateWithTool(shallowProg, sim.Stock{WidthX: 20, DepthY: 10, HeightZ: 10, ResolutionMM: 1.0}, sim.ToolProfile{
+		Type: "ball", DiameterMM: 1.5, FluteLengthMM: 10,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shallowRes.BreakageWarnings) != 0 {
+		t.Fatalf("unexpected false breakage warning on shallow pass: %+v", shallowRes.BreakageWarnings)
+	}
+
+	// Tool with explicit MaxCutDepthMM: 4.0 allows a 3.0mm cut on a 2.0mm flat bit, but rejects 5.0mm.
+	deepFlatProg, err := gcode.Parse(strings.NewReader("G21 G90\nG0 X2 Y5 Z5\nG1 Z-3.0 F200\nG1 X18 F800\nM30\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	okRes, err := sim.SimulateWithTool(deepFlatProg, sim.Stock{WidthX: 20, DepthY: 10, HeightZ: 10, ResolutionMM: 0.5}, sim.ToolProfile{
+		Type: "flat", DiameterMM: 2.0, FluteLengthMM: 12, MaxCutDepthMM: 4.0,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(okRes.BreakageWarnings) != 0 {
+		t.Fatalf("expected 0 breakage warnings within MaxCutDepthMM=4.0, got %+v", okRes.BreakageWarnings)
+	}
+	tooDeepProg, _ := gcode.Parse(strings.NewReader("G21 G90\nG0 X2 Y5 Z5\nG1 Z-4.5 F200\nG1 X18 F800\nM30\n"))
+	badRes, _ := sim.SimulateWithTool(tooDeepProg, sim.Stock{WidthX: 20, DepthY: 10, HeightZ: 10, ResolutionMM: 0.5}, sim.ToolProfile{
+		Type: "flat", DiameterMM: 2.0, FluteLengthMM: 12, MaxCutDepthMM: 4.0,
+	})
+	if len(badRes.BreakageWarnings) == 0 {
+		t.Fatal("expected breakage warning when cut exceeds MaxCutDepthMM=4.0")
+	}
 	// At centerline (20,10), height should be 10 - 5 = 5.0
 	if h := res.HeightAt(20, 10); h < 4.9 || h > 5.1 {
 		t.Fatalf("ball centerline height = %.3f, want ~5.0", h)

@@ -23,7 +23,7 @@ func (s *Server) handleWS(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{OriginPatterns: patterns})
 	if err != nil {
-		s.logger.Debug("websocket accept failed", "err", err)
+		s.logger.Warn("websocket accept failed", "origin", r.Header.Get("Origin"), "host", r.Host, "err", err)
 		return
 	}
 	client := &wsClient{

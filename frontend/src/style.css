@@ -406,3 +406,23 @@ body:has(.workspace[data-mode="run"]) .topbar { border-bottom: 2px solid #16a34a
 .cam-layer-controls select, .cam-layer-controls input {
   font-size: 11px; padding: 3px 5px; min-width: 0;
 }
+
+.raster-rough-row {
+  display: grid; grid-template-columns: 1fr 48px 48px auto; gap: 4px; align-items: center;
+  padding: 4px 6px; border-radius: 6px;
+  background: var(--bg-panel); border: 1px solid var(--border);
+}
+.raster-rough-row select, .raster-rough-row input {
+  font-size: 11px; padding: 3px 5px; min-width: 0;
+}
+.tool-filter-bar {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.tool-filter-chk {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 12px; color: var(--text-secondary); cursor: pointer;
+  padding: 2px 7px; border-radius: 999px;
+  background: var(--bg-input); border: 1px solid var(--border);
+}
+.tool-filter-chk input { width: auto; }
+.tool-color-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; flex-shrink: 0; }

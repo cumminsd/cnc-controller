@@ -132,10 +132,12 @@ func (s *Server) handleParseGCode(w http.ResponseWriter, r *http.Request) {
 		if list, listErr := s.cfg.Tools.List(); listErr == nil {
 			for _, t := range list {
 				toolsByNum[t.Number] = sim.ToolProfile{
+					Name:          t.Name,
 					Type:          string(t.Type),
 					DiameterMM:    t.DiameterMM,
 					AngleDeg:      t.AngleDeg,
 					FluteLengthMM: t.FluteLengthMM,
+					MaxCutDepthMM: t.MaxCutDepthMM,
 				}
 			}
 		}
@@ -550,17 +552,21 @@ func (s *Server) handleCAMGenerate(w http.ResponseWriter, r *http.Request) {
 	toolsByNum := make(map[int]sim.ToolProfile, len(req.Job.Operations))
 	for _, op := range req.Job.Operations {
 		toolsByNum[op.Tool.Number] = sim.ToolProfile{
+			Name:          op.Tool.Name,
 			Type:          string(op.Tool.Type),
 			DiameterMM:    op.Tool.DiameterMM,
 			AngleDeg:      op.Tool.AngleDeg,
 			FluteLengthMM: op.Tool.FluteLengthMM,
+			MaxCutDepthMM: op.Tool.MaxCutDepthMM,
 		}
 	}
 	s.finalizeAndSimulate(w, r, nc, req.SourcePath, req.Stock, sim.ToolProfile{
+		Name:          opTool.Name,
 		Type:          string(opTool.Type),
 		DiameterMM:    opTool.DiameterMM,
 		AngleDeg:      opTool.AngleDeg,
 		FluteLengthMM: opTool.FluteLengthMM,
+		MaxCutDepthMM: opTool.MaxCutDepthMM,
 	}, toolsByNum)
 }
 
@@ -570,6 +576,7 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		ImageBase64 string           `json:"imageBase64"`
 		Options     raster.Options   `json:"options"`
 		Job         raster.JobConfig `json:"job"`
+		Stock       sim.Stock        `json:"stock"`
 		SourcePath  string           `json:"sourcePath"`
 		Transform   cam.Transform2D  `json:"transform"`
 	}
@@ -595,16 +602,49 @@ func (s *Server) handleCAMRaster(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	stock := sim.Stock{
-		WidthX:       hm.WidthMM,
-		DepthY:       hm.HeightMM,
-		HeightZ:      math.Max(req.Job.MaxDepthMM+2, 12),
-		ResolutionMM: math.Max(0.5, math.Max(hm.WidthMM, hm.HeightMM)/200),
+	stock := req.Stock
+	if stock.WidthX <= 0 || stock.DepthY <= 0 || stock.HeightZ <= 0 {
+		stock = sim.Stock{
+			WidthX:       hm.WidthMM,
+			DepthY:       hm.HeightMM,
+			HeightZ:      math.Max(req.Job.MaxDepthMM+2, 12),
+			ResolutionMM: math.Max(0.5, math.Max(hm.WidthMM, hm.HeightMM)/200),
+		}
+	}
+	toolsByNum := make(map[int]sim.ToolProfile)
+	addRasterTool := func(tc raster.ToolConfig, defType string) {
+		if tc.Number <= 0 || tc.DiameterMM <= 0 {
+			return
+		}
+		typ := tc.Type
+		if typ == "" {
+			typ = defType
+		}
+		toolsByNum[tc.Number] = sim.ToolProfile{
+			Name:          tc.Name,
+			Type:          typ,
+			DiameterMM:    tc.DiameterMM,
+			MaxCutDepthMM: tc.MaxCutDepthMM,
+		}
+	}
+	if req.Job.RoughTool != nil {
+		addRasterTool(*req.Job.RoughTool, "flat")
+	}
+	for _, rt := range req.Job.RoughTools {
+		addRasterTool(rt, "flat")
+	}
+	addRasterTool(req.Job.FinishTool, "ball")
+
+	finishType := req.Job.FinishTool.Type
+	if finishType == "" {
+		finishType = "ball"
 	}
 	s.finalizeAndSimulate(w, r, nc, req.SourcePath, stock, sim.ToolProfile{
-		Type:       "ball",
-		DiameterMM: req.Job.FinishTool.DiameterMM,
-	}, nil)
+		Name:          req.Job.FinishTool.Name,
+		Type:          finishType,
+		DiameterMM:    req.Job.FinishTool.DiameterMM,
+		MaxCutDepthMM: req.Job.FinishTool.MaxCutDepthMM,
+	}, toolsByNum)
 }
 
 func (s *Server) handleInspectGCode(w http.ResponseWriter, r *http.Request) {

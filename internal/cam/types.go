@@ -23,6 +23,7 @@ type Tool struct {
 	Type          ToolType `json:"type"`
 	DiameterMM    float64  `json:"diameterMm"`
 	FluteLengthMM float64  `json:"fluteLengthMm"`
+	MaxCutDepthMM float64  `json:"maxCutDepthMm,omitempty"`
 	AngleDeg      float64  `json:"angleDeg"`
 	StepdownMM    float64  `json:"stepdownMm"`
 	StepoverPct   float64  `json:"stepoverPct"`

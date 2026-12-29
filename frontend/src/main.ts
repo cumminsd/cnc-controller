@@ -366,22 +366,82 @@ function getActiveSimTool(): { type: string; diameterMm: number; angleDeg?: numb
   return { type: 'flat', diameterMm: 6.35 };
 }
 
+function renderToolFilterCheckboxes(containerId: string, viewport: Viewport3D): void {
+  const container = document.getElementById(containerId);
+  if (!container) return;
+  const toolNums = viewport.getToolNumbers();
+  if (toolNums.length <= 1) {
+    container.innerHTML = '';
+    return;
+  }
+  container.innerHTML = '';
+  const updateHidden = () => {
+    const hidden = new Set<number>();
+    container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]').forEach((chk) => {
+      if (!chk.checked) hidden.add(Number(chk.value));
+    });
+    viewport.setHiddenTools(hidden);
+  };
+  for (const num of toolNums) {
+    const def = loadedTools.find((t) => t.number === num);
+    const labelText = def ? `T${num}: ${def.name}` : `T${num}`;
+    const lbl = document.createElement('label');
+    lbl.className = 'tool-filter-chk';
+    const chk = document.createElement('input');
+    chk.type = 'checkbox';
+    chk.value = String(num);
+    chk.checked = true;
+    chk.addEventListener('change', updateHidden);
+    const dot = document.createElement('span');
+    dot.className = 'tool-color-dot';
+    dot.style.background = viewport.getToolColor(num);
+    const span = document.createElement('span');
+    span.textContent = labelText;
+    lbl.append(chk, dot, span);
+    container.appendChild(lbl);
+  }
+}
+
+function buildToolsByNumMap(): Record<number, { name?: string; type: string; diameterMm: number; angleDeg?: number; fluteLengthMm?: number; maxCutDepthMm?: number }> {
+  const toolsByNum: Record<number, { name?: string; type: string; diameterMm: number; angleDeg?: number; fluteLengthMm?: number; maxCutDepthMm?: number }> = {};
+  for (const lt of loadedTools) {
+    if (lt.number > 0) {
+      toolsByNum[lt.number] = {
+        name: lt.name,
+        type: lt.type,
+        diameterMm: lt.diameterMm,
+        angleDeg: lt.angleDeg,
+        fluteLengthMm: lt.fluteLengthMm,
+        maxCutDepthMm: lt.maxCutDepthMm,
+      };
+    }
+  }
+  return toolsByNum;
+}
+
 function applyDesignSimulation(sim: SimResult | null, badge: string): void {
+  const gouges = sim?.gougeWarnings?.length ?? 0;
+  const breakage = sim?.breakageWarnings?.length ?? 0;
   const summary = sim
-    ? `Est: ${formatDuration(sim.totalDurationSec ?? 0)} | Gouges: ${sim.gougeWarnings?.length ?? 0}`
+    ? `Est: ${formatDuration(sim.totalDurationSec ?? 0)} | Gouges: ${gouges} | Breakage Risks: ${breakage}`
     : 'Ready';
+  const effectiveBadge = breakage > 0 ? `⚠ ${breakage} Breakage Risk(s)` : badge;
   if (sim) {
-    designViewport.renderSimulation(sim, getActiveSimTool());
+    designViewport.renderSimulation(sim, getActiveSimTool(), buildToolsByNumMap());
+    if (breakage > 0 && sim.breakageWarnings) {
+      notify(`${breakage} breakage risk(s) detected (highlighted in red): ${sim.breakageWarnings[0].message}`, 'warn');
+    }
   } else {
     designViewport.clear();
   }
+  renderToolFilterCheckboxes('design-tool-filters', designViewport);
   document.getElementById('design-summary')!.textContent = summary;
-  document.getElementById('design-bounds-badge')!.textContent = badge;
+  document.getElementById('design-bounds-badge')!.textContent = effectiveBadge;
   const p = activeProject();
   if (p) {
     p.designSim = sim;
     p.designSummary = summary;
-    p.designBoundsBadge = badge;
+    p.designBoundsBadge = effectiveBadge;
   }
 }
 
@@ -406,17 +466,7 @@ async function parseAndSimulate(play = false): Promise<void> {
   }
   try {
     const tool = getActiveSimTool();
-    const toolsByNum: Record<number, { type: string; diameterMm: number; angleDeg?: number; fluteLengthMm?: number }> = {};
-    for (const lt of loadedTools) {
-      if (lt.number > 0) {
-        toolsByNum[lt.number] = {
-          type: lt.type,
-          diameterMm: lt.diameterMm,
-          angleDeg: lt.angleDeg,
-          fluteLengthMm: lt.fluteLengthMm,
-        };
-      }
-    }
+    const toolsByNum = buildToolsByNumMap();
     const data = await postJSON('/api/gcode/parse', {
       gcode,
       stock: getActiveStock(),
@@ -427,6 +477,7 @@ async function parseAndSimulate(play = false): Promise<void> {
     });
     const sim: SimResult = data.simulation;
     simViewport.renderSimulation(sim, tool, toolsByNum);
+    renderToolFilterCheckboxes('sim-tool-filters', simViewport);
     simDirty = false;
     lastGouges = sim.gougeWarnings?.length ?? 0;
     const breakage = sim.breakageWarnings?.length ?? 0;
@@ -1477,7 +1528,8 @@ fetch('/api/health')
   .then((d) => {
     document.getElementById('version-badge')!.textContent = `v${d.version}`;
     if (location.protocol !== 'http:' && location.protocol !== 'https:' && d.wsAddr) {
-      wsEndpoint = `ws://${d.wsAddr}/ws`;
+      const normalized = String(d.wsAddr).replace(/^0\.0\.0\.0:/, '127.0.0.1:').replace(/^:/, '127.0.0.1:');
+      wsEndpoint = `ws://${normalized}/ws`;
     }
   })
   .catch(() => {})
@@ -1517,6 +1569,7 @@ interface ToolDefinition {
   type: string;
   diameterMm: number;
   fluteLengthMm: number;
+  maxCutDepthMm?: number;
   angleDeg: number;
   stepdownMm: number;
   stepoverPct: number;
@@ -2052,6 +2105,7 @@ function openToolModal(t: ToolDefinition | null): void {
   setVal('cfg-t-flutes', t?.flutes ?? 2);
   setVal('cfg-t-material', t?.material ?? 'Carbide');
   setVal('cfg-t-stepdown', t?.stepdownMm ?? 3.0);
+  setVal('cfg-t-maxcut', t?.maxCutDepthMm ?? 0);
   setVal('cfg-t-stepover', t?.stepoverPct ?? 45);
   setVal('cfg-t-feed', t?.feedMmPerMin ?? 1500);
   setVal('cfg-t-plunge', t?.plungeMmPerMin ?? 350);
@@ -2161,6 +2215,14 @@ function renderToolSelects(): void {
     }
   });
 
+  document.querySelectorAll<HTMLSelectElement>('.raster-rough-tool').forEach((sel) => {
+    const prev = sel.value;
+    sel.innerHTML = allOpts;
+    if (prev && loadedTools.some((t) => t.id === prev)) {
+      sel.value = prev;
+    }
+  });
+
   renderToolList();
 }
 
@@ -2192,6 +2254,11 @@ document.getElementById('cfg-tool-save')!.addEventListener('click', async () => 
     return;
   }
   const id = editingToolId || name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || `tool-${Date.now()}`;
+  const stepdownMm = valNum('cfg-t-stepdown', 0);
+  if (stepdownMm <= 0) {
+    document.getElementById('cfg-tool-msg')!.textContent = 'Stepdown must be greater than 0.';
+    return;
+  }
   const payload: ToolDefinition = {
     id,
     name,
@@ -2203,6 +2270,7 @@ document.getElementById('cfg-tool-save')!.addEventListener('click', async () => 
     flutes: Math.max(1, Math.round(valNum('cfg-t-flutes', 2))),
     material: (document.getElementById('cfg-t-material') as HTMLInputElement).value.trim(),
     stepdownMm: valNum('cfg-t-stepdown', 3),
+    maxCutDepthMm: Math.max(0, valNum('cfg-t-maxcut', 0)),
     stepoverPct: valNum('cfg-t-stepover', 45),
     feedMmPerMin: valNum('cfg-t-feed', 1200),
     plungeMmPerMin: valNum('cfg-t-plunge', 300),
@@ -2752,7 +2820,7 @@ async function generateVectorToolpath(): Promise<void> {
   const defaultTool = loadedTools.find((t) => t.id === camToolSelect.value);
   const defaultFeed = parseFloat((document.getElementById('cam-feed') as HTMLInputElement).value) || 800;
   const defaultPlunge = parseFloat((document.getElementById('cam-plunge') as HTMLInputElement).value) || 200;
-  const defaultStepdown = parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(defaultDepth, 3);
+  const defaultStepdown = Math.max(0.1, parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(defaultDepth, 3));
   const tabCount = parseInt((document.getElementById('cam-tab-count') as HTMLInputElement).value, 10) || 0;
   const tabWidth = parseFloat((document.getElementById('cam-tab-width') as HTMLInputElement).value) || 4;
   const rampLengthMm = parseFloat((document.getElementById('cam-ramp') as HTMLInputElement).value) || 0;
@@ -2784,9 +2852,10 @@ async function generateVectorToolpath(): Promise<void> {
     const diam = layerTool?.diameterMm ?? 6.35;
     const feed = useOverrideTool ? (layerTool?.feedMmPerMin || defaultFeed) : defaultFeed;
     const plunge = useOverrideTool ? (layerTool?.plungeMmPerMin || defaultPlunge) : defaultPlunge;
-    const stepdown = useOverrideTool
-      ? (layerTool?.stepdownMm || Math.min(depth, 3))
-      : defaultStepdown;
+    const stepdown = Math.max(
+      0.1,
+      useOverrideTool ? (layerTool?.stepdownMm || Math.min(depth, 3)) : defaultStepdown
+    );
 
     const kind =
       opVal === 'pocket'
@@ -2840,6 +2909,7 @@ async function generateVectorToolpath(): Promise<void> {
         type: layerTool?.type ?? 'flat',
         diameterMm: diam,
         fluteLengthMm: layerTool?.fluteLengthMm ?? 20,
+        maxCutDepthMm: layerTool?.maxCutDepthMm ?? 0,
         angleDeg: layerTool?.angleDeg ?? 0,
         stepdownMm: stepdown,
         stepoverPct: layerTool?.stepoverPct ?? 50,
@@ -2872,6 +2942,89 @@ async function generateVectorToolpath(): Promise<void> {
   }
 }
 
+interface RasterRoughPass {
+  toolId: string;
+  stepdownMm?: number;
+  skinMm: number;
+}
+
+function readRasterRoughPassesFromUI(): RasterRoughPass[] {
+  return Array.from(document.querySelectorAll<HTMLElement>('.raster-rough-row')).map((row) => ({
+    toolId: (row.querySelector('.raster-rough-tool') as HTMLSelectElement).value,
+    stepdownMm: Math.max(0.2, parseFloat((row.querySelector('.raster-rough-stepdown') as HTMLInputElement).value) || 3),
+    skinMm: Math.max(0, parseFloat((row.querySelector('.raster-rough-skin') as HTMLInputElement).value) || 0),
+  }));
+}
+
+function renderRasterRoughPasses(passes: RasterRoughPass[]): void {
+  const list = document.getElementById('raster-rough-list')!;
+  list.innerHTML = '';
+  const allOpts = loadedTools
+    .map((t) => `<option value="${escapeHTML(t.id)}">T${t.number}: ${escapeHTML(t.name)} (${t.diameterMm}mm)</option>`)
+    .join('');
+
+  for (const pass of passes) {
+    const toolDef = loadedTools.find((t) => t.id === pass.toolId) ?? loadedTools[0];
+    const stepdownVal = pass.stepdownMm && pass.stepdownMm > 0 ? pass.stepdownMm : (toolDef?.stepdownMm || 3);
+    const row = document.createElement('div');
+    row.className = 'raster-rough-row';
+    row.innerHTML = `
+      <select class="raster-rough-tool" title="Roughing bit">${allOpts}</select>
+      <input type="number" class="raster-rough-stepdown" step="0.5" min="0.5" value="${stepdownVal}" title="Roughing stepdown (mm)" placeholder="Step" />
+      <input type="number" class="raster-rough-skin" step="0.1" min="0" value="${pass.skinMm}" title="Stock to leave (mm)" placeholder="Skin" />
+      <div style="display:flex; gap:2px;">
+        <button type="button" class="btn btn-icon raster-rough-up" title="Move up">↑</button>
+        <button type="button" class="btn btn-icon raster-rough-down" title="Move down">↓</button>
+        <button type="button" class="btn btn-icon raster-rough-del" title="Remove">×</button>
+      </div>
+    `;
+    const sel = row.querySelector('.raster-rough-tool') as HTMLSelectElement;
+    const stepIn = row.querySelector('.raster-rough-stepdown') as HTMLInputElement;
+    if (pass.toolId && loadedTools.some((t) => t.id === pass.toolId)) {
+      sel.value = pass.toolId;
+    }
+    sel.addEventListener('change', () => {
+      const nextTool = loadedTools.find((t) => t.id === sel.value);
+      if (nextTool?.stepdownMm && nextTool.stepdownMm > 0) {
+        stepIn.value = String(nextTool.stepdownMm);
+      }
+    });
+    row.querySelector('.raster-rough-up')!.addEventListener('click', () => {
+      if (row.previousElementSibling) {
+        list.insertBefore(row, row.previousElementSibling);
+        markActiveProjectDirty();
+      }
+    });
+    row.querySelector('.raster-rough-down')!.addEventListener('click', () => {
+      if (row.nextElementSibling) {
+        list.insertBefore(row.nextElementSibling, row);
+        markActiveProjectDirty();
+      }
+    });
+    row.querySelector('.raster-rough-del')!.addEventListener('click', () => {
+      row.remove();
+      markActiveProjectDirty();
+    });
+    row.querySelectorAll('input, select').forEach((el) => {
+      el.addEventListener('change', () => markActiveProjectDirty());
+    });
+    list.appendChild(row);
+  }
+}
+
+document.getElementById('btn-raster-add-rough')?.addEventListener('click', () => {
+  const passes = readRasterRoughPassesFromUI();
+  const flatTool = loadedTools.find((t) => t.type === 'flat') ?? loadedTools[0];
+  if (!flatTool) return;
+  passes.push({
+    toolId: flatTool.id,
+    stepdownMm: Math.max(0.2, flatTool.stepdownMm || valNum('cam-stepdown', 3)),
+    skinMm: Math.max(0, valNum('raster-skin', 0.5)),
+  });
+  renderRasterRoughPasses(passes);
+  markActiveProjectDirty();
+});
+
 async function generateRasterToolpath(): Promise<void> {
   if (!rasterBase64) {
     log('Choose a PNG or JPEG height-map image first');
@@ -2894,6 +3047,28 @@ async function generateRasterToolpath(): Promise<void> {
   const skinAllowanceMm = Math.max(0, valNum('raster-skin', 0.5));
   const smoothRadius = Math.max(0, Math.round(valNum('raster-smooth', 1)));
 
+  const roughPassConfigs = readRasterRoughPassesFromUI();
+  const roughTools = roughPassConfigs
+    .map((rp) => {
+      const rt = loadedTools.find((t) => t.id === rp.toolId);
+      if (!rt) return null;
+      const rStepover = Math.max(0.3, rt.diameterMm * (Math.max(10, rt.stepoverPct || 40) / 100));
+      return {
+        number: rt.number,
+        name: rt.name,
+        type: rt.type,
+        diameterMm: rt.diameterMm,
+        maxCutDepthMm: rt.maxCutDepthMm ?? 0,
+        stepdownMm: Math.max(0.2, rp.stepdownMm || rt.stepdownMm || stepdown),
+        stepoverMm: rStepover,
+        feedMmPerMin: rt.feedMmPerMin || feed,
+        plungeMmPerMin: rt.plungeMmPerMin || plunge,
+        spindleRpm: rt.spindleRpm || 14000,
+        skinAllowanceMm: rp.skinMm,
+      };
+    })
+    .filter((x): x is NonNullable<typeof x> => x !== null);
+
   try {
     const res = await postJSON('/api/cam/raster', {
       sourcePath: currentSourcePath,
@@ -2909,12 +3084,15 @@ async function generateRasterToolpath(): Promise<void> {
         alignOrigin: (document.getElementById('tr-align') as HTMLInputElement).checked,
       },
       options: { widthMm, heightMm, invert, smoothRadius },
+      stock: getActiveStock(),
       job: {
         safeZ,
         maxDepthMm,
         skinAllowanceMm,
-        roughTool: restDiam > 0 ? {
+        roughTools: roughTools.length > 0 ? roughTools : undefined,
+        roughTool: roughTools.length === 0 && restDiam > 0 ? {
           number: 2,
+          type: 'flat',
           diameterMm: restDiam,
           stepdownMm: stepdown,
           stepoverMm: Math.max(0.5, restDiam * 0.4),
@@ -2924,7 +3102,10 @@ async function generateRasterToolpath(): Promise<void> {
         } : undefined,
         finishTool: {
           number: finishTool?.number ?? 1,
+          name: finishTool?.name ?? `${finishDiam}mm`,
+          type: finishTool?.type ?? 'ball',
           diameterMm: finishDiam,
+          maxCutDepthMm: finishTool?.maxCutDepthMm ?? 0,
           stepdownMm: stepdown,
           stepoverMm,
           feedMmPerMin: feed,
@@ -3631,6 +3812,7 @@ function captureParamsFromUI(): Record<string, any> {
     trMirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
     trAlign: (document.getElementById('tr-align') as HTMLInputElement).checked,
     rasterToolId: rasterToolSelect.value,
+    rasterRoughPasses: readRasterRoughPassesFromUI(),
     rasterWidth: valNum('raster-width', 100),
     rasterHeight: valNum('raster-height', 100),
     rasterDepth: valNum('raster-depth', 6),
@@ -3679,6 +3861,7 @@ function restoreParamsToUI(params?: Record<string, any>): void {
   (document.getElementById('tr-mirrory') as HTMLInputElement).checked = Boolean(params.trMirrorY);
   (document.getElementById('tr-align') as HTMLInputElement).checked = Boolean(params.trAlign);
   if (params.rasterToolId && loadedTools.some((t) => t.id === params.rasterToolId)) setVal('raster-tool-select', params.rasterToolId);
+  renderRasterRoughPasses(Array.isArray(params.rasterRoughPasses) ? params.rasterRoughPasses : []);
   if (params.rasterWidth != null) setVal('raster-width', params.rasterWidth);
   if (params.rasterHeight != null) setVal('raster-height', params.rasterHeight);
   if (params.rasterDepth != null) setVal('raster-depth', params.rasterDepth);
@@ -3793,10 +3976,12 @@ function activateProject(id: string, skipSave = false): void {
 
   if (p.designSim) {
     designViewport.renderSimulation(p.designSim, getActiveSimTool());
+    renderToolFilterCheckboxes('design-tool-filters', designViewport);
     document.getElementById('design-summary')!.textContent = p.designSummary || 'Ready';
     document.getElementById('design-bounds-badge')!.textContent = p.designBoundsBadge || 'Toolpath Ready';
   } else {
     designViewport.clear();
+    renderToolFilterCheckboxes('design-tool-filters', designViewport);
     document.getElementById('design-summary')!.textContent = 'Ready';
     document.getElementById('design-bounds-badge')!.textContent = p.designGCode.trim() ? 'Toolpath Loaded' : 'No toolpath';
     if (p.designGCode.trim()) {
@@ -3808,6 +3993,7 @@ function activateProject(id: string, skipSave = false): void {
             stock: getActiveStock(),
             toolRadiusMm: tool.diameterMm * 0.5,
             tool,
+            tools: buildToolsByNumMap(),
             limits: activeProfile?.limits,
           });
           if (activeProjectId === p.id) {
@@ -3823,13 +4009,19 @@ function activateProject(id: string, skipSave = false): void {
   }
 
   if (p.simSim) {
-    simViewport.renderSimulation(p.simSim, getActiveSimTool());
+    const toolsByNum: Record<number, { type: string; diameterMm: number; angleDeg?: number }> = {};
+    for (const lt of loadedTools) {
+      if (lt.number > 0) toolsByNum[lt.number] = { type: lt.type, diameterMm: lt.diameterMm, angleDeg: lt.angleDeg };
+    }
+    simViewport.renderSimulation(p.simSim, getActiveSimTool(), toolsByNum);
+    renderToolFilterCheckboxes('sim-tool-filters', simViewport);
     document.getElementById('sim-summary')!.textContent = p.simSummary || 'Ready';
     document.getElementById('sim-bounds-badge')!.textContent = p.simBoundsBadge || 'Bounds OK';
     document.getElementById('sim-preflight')!.textContent =
       p.simPreflight || 'Run Parse & Simulate to inspect bounds and gouge checks.';
   } else {
     simViewport.clear();
+    renderToolFilterCheckboxes('sim-tool-filters', simViewport);
     if (p.simGCode.trim()) {
       void parseAndSimulate(false);
     } else {
@@ -4052,6 +4244,7 @@ function openUnsavedCloseModal(): void {
   listEl.innerHTML = dirty.map((p) => `<li>${escapeHTML(p.name)}</li>`).join('');
   unsavedCloseModal.classList.add('open');
 }
+window.addEventListener('app:close-requested', () => openUnsavedCloseModal());
 
 ['unsaved-close-x', 'btn-close-cancel'].forEach((id) =>
   document.getElementById(id)!.addEventListener('click', () => unsavedCloseModal.classList.remove('open'))
@@ -4112,27 +4305,43 @@ function buildProjectWorkspace(proj: any): ProjectWorkspace {
 }
 
 async function applyOpenedProjectToTab(opened: ProjectWorkspace): Promise<void> {
-  activateProject(opened.id, true);
+  // Set activeProjectId first without triggering background parses, restore UI/tools, then parse once.
+  activeProjectId = opened.id;
+  renderProjectTabs();
+  syncStockInputsFromProject(opened);
   if (opened.sourceName && (opened.sourceContent || opened.rasterBase64)) {
     await loadDesignPayload(opened.sourcePath || opened.sourceName, opened.sourceName, opened.sourceContent, opened.rasterBase64);
     restoreParamsToUI(opened.params);
   } else {
+    setDesignFileKind(opened.sourceKind);
     restoreParamsToUI(opened.params);
   }
   if (opened.designGCode) {
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = opened.designGCode;
+    (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = opened.simGCode || opened.designGCode;
     try {
+      const tool = getActiveSimTool();
       const parsed = await postJSON('/api/gcode/parse', {
         gcode: opened.designGCode,
         stock: getActiveStock(),
-        toolRadiusMm: 3.0,
+        toolRadiusMm: tool.diameterMm * 0.5,
+        tool,
+        tools: buildToolsByNumMap(),
         limits: activeProfile?.limits,
       });
+      opened.designSim = parsed.simulation;
+      opened.simSim = parsed.simulation;
       applyDesignSimulation(parsed.simulation, 'Toolpath Loaded');
+      simViewport.renderSimulation(parsed.simulation, tool, buildToolsByNumMap());
+      renderToolFilterCheckboxes('sim-tool-filters', simViewport);
     } catch {
       // Ignore preview parse errors on open
     }
+  } else {
+    designViewport.clear();
+    simViewport.clear();
   }
+  setMode(opened.viewMode || 'design');
   updateControlStates();
   opened.dirty = false;
   renderProjectTabs();

@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"net"
 	"net/http"
 	"sync"
 	"sync/atomic"
@@ -212,6 +213,15 @@ func (s *Server) Handler() http.Handler {
 // ListenAndServe starts the HTTP server on the configured address.
 func (s *Server) ListenAndServe() error {
 	err := s.httpSrv.ListenAndServe()
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
+}
+
+// Serve accepts incoming connections on ln.
+func (s *Server) Serve(ln net.Listener) error {
+	err := s.httpSrv.Serve(ln)
 	if err == http.ErrServerClosed {
 		return nil
 	}

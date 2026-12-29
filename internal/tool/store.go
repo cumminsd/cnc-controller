@@ -87,6 +87,9 @@ func (s *FileStore) Save(t ToolDefinition) error {
 	if t.DiameterMM <= 0 {
 		return fmt.Errorf("tool diameterMm must be > 0")
 	}
+	if t.MaxCutDepthMM < 0 {
+		return fmt.Errorf("tool maxCutDepthMm must be >= 0")
+	}
 	if t.StepdownMM <= 0 {
 		t.StepdownMM = t.DiameterMM * 0.5
 	}

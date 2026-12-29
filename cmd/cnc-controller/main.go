@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -206,10 +207,21 @@ func main() {
 		return
 	}
 
-	// Also run the HTTP + WebSocket server in desktop mode so Wails WebView
-	// and auxiliary browser panels can connect to /ws reliably.
+	// Bind the HTTP + WebSocket listener synchronously before creating the Wails window
+	// so the WebView loads from the same http:// origin as /api and /ws.
+	ln, err := net.Listen("tcp", *addr)
+	if err != nil {
+		log.Fatalf("listen %s: %v", *addr, err)
+	}
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+	host, _, _ := net.SplitHostPort(*addr)
+	if host == "" || host == "0.0.0.0" || host == "::" {
+		host = "127.0.0.1"
+	}
+	webviewURL := fmt.Sprintf("http://%s:%s/", host, port)
+
 	go func() {
-		if err := srv.ListenAndServe(); err != nil {
+		if err := srv.Serve(ln); err != nil {
 			logger.Warn("http/ws server exited", "err", err)
 		}
 	}()
@@ -226,14 +238,12 @@ func main() {
 	app = application.New(application.Options{
 		Name:        "CNC Controller",
 		Description: fmt.Sprintf("All-in-one CNC CAM, 3D Simulator, and GRBL/grblHAL Controller (%s)", ver),
-		Assets: application.AssetOptions{
-			Handler: srv.Handler(),
-		},
 	})
 
 	curSettings := settingsStore.Get()
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Title:           fmt.Sprintf("CNC Controller (%s)", ver),
+		URL:             webviewURL,
 		Width:           curSettings.Window.Width,
 		Height:          curSettings.Window.Height,
 		MinWidth:        640,
@@ -241,9 +251,10 @@ func main() {
 		InitialPosition: application.WindowCentered,
 	})
 
-	win.OnWindowEvent(events.Common.WindowClosing, func(e *application.WindowEvent) {
+	win.RegisterHook(events.Common.WindowClosing, func(e *application.WindowEvent) {
 		if !forceClosing.Load() && srv.HasDirtyProjects() {
 			e.Cancel()
+			logger.Info("window close intercepted for unsaved projects")
 			srv.RequestAppClose()
 			return
 		}

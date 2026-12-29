@@ -51,10 +51,12 @@ type GougeWarning struct {
 
 // ToolProfile describes the cutting tool geometry for accurate material removal & breakage checks.
 type ToolProfile struct {
+	Name          string  `json:"name,omitempty"`
 	Type          string  `json:"type"` // "flat" | "ball" | "vbit" | "surfacing" | "drill"
 	DiameterMM    float64 `json:"diameterMm"`
 	AngleDeg      float64 `json:"angleDeg,omitempty"`
 	FluteLengthMM float64 `json:"fluteLengthMm,omitempty"`
+	MaxCutDepthMM float64 `json:"maxCutDepthMm,omitempty"`
 }
 
 // Result contains the simulated height-field stock and pre-classified toolpaths.
@@ -182,7 +184,7 @@ func SimulateWithToolsContext(ctx context.Context, prog gcode.Program, stock Sto
 					res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
 						LineNumber: seg.LineNumber,
 						DepthZ:     seg.End.Z,
-						Message:    fmt.Sprintf("line %d: rapid (G0) plunge into stock at Z=%.2fmm — tool breakage risk", seg.LineNumber, seg.End.Z),
+						Message:    fmt.Sprintf("%s at line %d: rapid (G0) plunge into stock at Z=%.2fmm — tool breakage risk", formatToolLabel(activeToolNum, activeTool), seg.LineNumber, seg.End.Z),
 					})
 				}
 			}
@@ -190,7 +192,7 @@ func SimulateWithToolsContext(ctx context.Context, prog gcode.Program, stock Sto
 		}
 
 		for i := 0; i+1 < len(pts); i++ {
-			carveSegment(res, pts[i], pts[i+1], activeTool, gougedLines, breakageLines, seg.LineNumber)
+			carveSegment(res, pts[i], pts[i+1], activeToolNum, activeTool, gougedLines, breakageLines, seg.LineNumber)
 		}
 	}
 
@@ -229,7 +231,23 @@ func cutterOffsetAtRadius(d, toolR float64, tool ToolProfile) (float64, bool) {
 	}
 }
 
-func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, breakage map[int]bool, lineNum int) {
+func formatToolLabel(toolNum int, tool ToolProfile) string {
+	if toolNum > 0 && tool.Name != "" {
+		return fmt.Sprintf("T%d (%s)", toolNum, tool.Name)
+	}
+	if toolNum > 0 {
+		return fmt.Sprintf("T%d", toolNum)
+	}
+	if tool.Name != "" {
+		return tool.Name
+	}
+	if tool.Type != "" {
+		return fmt.Sprintf("%s %.2fmm", tool.Type, tool.DiameterMM)
+	}
+	return fmt.Sprintf("%.2fmm tool", tool.DiameterMM)
+}
+
+func carveSegment(res *Result, a, b machine.Axes, toolNum int, tool ToolProfile, gouged, breakage map[int]bool, lineNum int) {
 	toolR := tool.DiameterMM * 0.5
 	rSq := toolR * toolR
 	resMM := res.Stock.ResolutionMM
@@ -250,11 +268,7 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 		}
 		vbitInvTan = 1.0 / math.Tan((angle*0.5)*math.Pi/180.0)
 	}
-	var ux, uy float64
 	lateral := dxy > 0.05
-	if lateral {
-		ux, uy = (b.X-a.X)/dxy, (b.Y-a.Y)/dxy
-	}
 
 	for s := 0; s <= steps; s++ {
 		t := float64(s) / float64(steps)
@@ -274,35 +288,9 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 			})
 		}
 
-		// Tool breakage checks against actual remaining material at tool center (plunge) or leading edge (lateral)
-		if !breakage[lineNum] {
-			checkX, checkY := x, y
-			if lateral {
-				checkX = x + ux*toolR*0.85
-				checkY = y + uy*toolR*0.85
-			}
-			curH := res.HeightAt(checkX, checkY)
-			targetRem := math.Max(0, res.Stock.HeightZ+z)
-			engagedDepth := curH - targetRem
-			if tool.FluteLengthMM > 0 && engagedDepth > tool.FluteLengthMM+0.05 {
-				breakage[lineNum] = true
-				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
-					LineNumber: lineNum,
-					DepthZ:     z,
-					Message:    fmt.Sprintf("line %d: cut depth %.2fmm exceeds flute length %.2fmm (shank collision/breakage risk)", lineNum, engagedDepth, tool.FluteLengthMM),
-				})
-			} else if lateral && tool.DiameterMM > 0 && engagedDepth > tool.DiameterMM+0.05 {
-				breakage[lineNum] = true
-				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
-					LineNumber: lineNum,
-					DepthZ:     z,
-					Message:    fmt.Sprintf("line %d: lateral cut depth %.2fmm exceeds %.2fmm tool diameter (high breakage risk)", lineNum, engagedDepth, tool.DiameterMM),
-				})
-			}
-		}
-
 		cx := int(math.Round(x / resMM))
 		cy := int(math.Round(y / resMM))
+		maxEngaged := 0.0
 
 		for dy := -rCells; dy <= rCells; dy++ {
 			row := cy + dy
@@ -336,8 +324,38 @@ func carveSegment(res *Result, a, b machine.Axes, tool ToolProfile, gouged, brea
 				remaining := float32(math.Max(0, res.Stock.HeightZ+z+dzOff))
 				idx := rowOff + col
 				if remaining < res.Heights[idx] {
+					if engaged := float64(res.Heights[idx] - remaining); engaged > maxEngaged {
+						maxEngaged = engaged
+					}
 					res.Heights[idx] = remaining
 				}
+			}
+		}
+
+		// Tool breakage checks against actual material removed inside the cutter footprint.
+		if !breakage[lineNum] && maxEngaged > 0 {
+			lateralLimit := tool.MaxCutDepthMM
+			if lateralLimit <= 0 {
+				if tool.Type == "flat" {
+					lateralLimit = tool.DiameterMM * 1.5
+				} else {
+					lateralLimit = tool.DiameterMM
+				}
+			}
+			if tool.FluteLengthMM > 0 && maxEngaged > tool.FluteLengthMM+0.05 {
+				breakage[lineNum] = true
+				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
+					LineNumber: lineNum,
+					DepthZ:     z,
+					Message:    fmt.Sprintf("%s at line %d: cut depth %.2fmm exceeds flute length %.2fmm (shank collision/breakage risk)", formatToolLabel(toolNum, tool), lineNum, maxEngaged, tool.FluteLengthMM),
+				})
+			} else if lateral && lateralLimit > 0 && maxEngaged > lateralLimit+0.05 {
+				breakage[lineNum] = true
+				res.BreakageWarnings = append(res.BreakageWarnings, GougeWarning{
+					LineNumber: lineNum,
+					DepthZ:     z,
+					Message:    fmt.Sprintf("%s at line %d: lateral cut depth %.2fmm exceeds %.2fmm max cut depth (high breakage risk)", formatToolLabel(toolNum, tool), lineNum, maxEngaged, lateralLimit),
+				})
 			}
 		}
 	}
