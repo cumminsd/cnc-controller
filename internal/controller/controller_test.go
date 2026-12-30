@@ -15,36 +15,94 @@ import (
 	"github.com/cumminsd/cnc-controller/internal/machine"
 )
 
+type fakeGrblCmd struct {
+	cmd string
+	n   int
+}
+
 // fakeGrblTransport implements controller.Transport backed by an in-memory
 // GRBL simulator enforcing the 128-byte RX buffer and real-time commands.
 type fakeGrblTransport struct {
-	mu           sync.Mutex
-	rxBufBytes   int
-	maxRXBytes   int
-	overflowed   bool
-	inQueue      []string
-	outPipeR     *io.PipeReader
-	outPipeW     *io.PipeWriter
-	linePartial  bytes.Buffer
-	injectError  map[string]string
-	injectAlarm  map[string]int
+	mu            sync.Mutex
+	rxBufBytes    int
+	maxRXBytes    int
+	overflowed    bool
+	inQueue       []string
+	outPipeR      *io.PipeReader
+	outPipeW      *io.PipeWriter
+	linePartial   bytes.Buffer
+	injectError   map[string]string
+	injectAlarm   map[string]int
 	probeReply    string
 	probeHandler  func(cmd string) string
 	statusHandler func() string
 	commandHook   func(cmd string)
 	settingsReply string
 	sentCommands  []string
-	closed       bool
+	cmdCh         chan fakeGrblCmd
+	doneCh        chan struct{}
+	closed        bool
 }
 
 func newFakeGrbl() *fakeGrblTransport {
 	pr, pw := io.Pipe()
-	return &fakeGrblTransport{
+	f := &fakeGrblTransport{
 		maxRXBytes:  128,
 		outPipeR:    pr,
 		outPipeW:    pw,
 		injectError: make(map[string]string),
 		injectAlarm: make(map[string]int),
+		cmdCh:       make(chan fakeGrblCmd, 128),
+		doneCh:      make(chan struct{}),
+	}
+	go f.processLoop()
+	return f
+}
+
+func (f *fakeGrblTransport) processLoop() {
+	for {
+		select {
+		case <-f.doneCh:
+			return
+		case item := <-f.cmdCh:
+			time.Sleep(1 * time.Millisecond)
+			f.mu.Lock()
+			if f.closed {
+				f.mu.Unlock()
+				return
+			}
+			f.rxBufBytes -= item.n
+			if f.rxBufBytes < 0 {
+				f.rxBufBytes = 0
+			}
+			if errCode, ok := f.injectError[item.cmd]; ok {
+				_, _ = f.outPipeW.Write([]byte(errCode + "\n"))
+				f.mu.Unlock()
+				continue
+			}
+			if alarmCode, ok := f.injectAlarm[item.cmd]; ok {
+				_, _ = f.outPipeW.Write([]byte(fmt.Sprintf("ALARM:%d\n", alarmCode)))
+				f.mu.Unlock()
+				continue
+			}
+			if item.cmd == "$$" && f.settingsReply != "" {
+				_, _ = f.outPipeW.Write([]byte(f.settingsReply))
+			}
+			if f.commandHook != nil {
+				f.commandHook(item.cmd)
+			}
+			if strings.HasPrefix(item.cmd, "G38.2") {
+				reply := f.probeReply
+				if f.probeHandler != nil {
+					reply = f.probeHandler(item.cmd)
+				}
+				if reply != "" {
+					_, _ = f.outPipeW.Write([]byte(reply + "\n"))
+				}
+			}
+			_, _ = f.outPipeW.Write([]byte("ok\n"))
+			f.mu.Unlock()
+		}
 	}
 }
 
@@ -72,6 +130,9 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 			f.rxBufBytes = 0
 			f.inQueue = nil
 			f.linePartial.Reset()
+			for len(f.cmdCh) > 0 {
+				<-f.cmdCh
+			}
 			_, _ = f.outPipeW.Write([]byte("\nGrbl 1.1h ['$' for help]\n"))
 			continue
 		case controller.CmdFeedHold, controller.CmdCycleStart:
@@ -92,46 +153,11 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 			f.linePartial.Reset()
 			f.sentCommands = append(f.sentCommands, line)
 
-			// Simulate asynchronous execution + ok/error/alarm response.
-			go func(cmd string, n int) {
-				time.Sleep(1 * time.Millisecond)
-				f.mu.Lock()
-				if f.closed {
-					f.mu.Unlock()
-					return
-				}
-				f.rxBufBytes -= n
-				if f.rxBufBytes < 0 {
-					f.rxBufBytes = 0
-				}
-				if errCode, ok := f.injectError[cmd]; ok {
-					_, _ = f.outPipeW.Write([]byte(errCode + "\n"))
-					f.mu.Unlock()
-					return
-				}
-				if alarmCode, ok := f.injectAlarm[cmd]; ok {
-					_, _ = f.outPipeW.Write([]byte(fmt.Sprintf("ALARM:%d\n", alarmCode)))
-					f.mu.Unlock()
-					return
-				}
-				if cmd == "$$" && f.settingsReply != "" {
-					_, _ = f.outPipeW.Write([]byte(f.settingsReply))
-				}
-				if f.commandHook != nil {
-					f.commandHook(cmd)
-				}
-				if strings.HasPrefix(cmd, "G38.2") {
-					reply := f.probeReply
-					if f.probeHandler != nil {
-						reply = f.probeHandler(cmd)
-					}
-					if reply != "" {
-						_, _ = f.outPipeW.Write([]byte(reply + "\n"))
-					}
-				}
-				_, _ = f.outPipeW.Write([]byte("ok\n"))
-				f.mu.Unlock()
-			}(line, lineBytes)
+			// Process asynchronously in strict FIFO order like real GRBL.
+			select {
+			case f.cmdCh <- fakeGrblCmd{cmd: line, n: lineBytes}:
+			case <-f.doneCh:
+			}
 		}
 	}
 	return len(p), nil
@@ -139,8 +165,12 @@ func (f *fakeGrblTransport) Write(p []byte) (int, error) {
 
 func (f *fakeGrblTransport) Close() error {
 	f.mu.Lock()
+	wasClosed := f.closed
 	f.closed = true
 	f.mu.Unlock()
+	if !wasClosed {
+		close(f.doneCh)
+	}
 	_ = f.outPipeW.Close()
 	return f.outPipeR.Close()
 }
