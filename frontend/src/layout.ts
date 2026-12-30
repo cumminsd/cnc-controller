@@ -87,47 +87,20 @@ export function renderAppShell(app: HTMLElement): void {
             <label class="cfg-field">Material <input id="stock-mat" placeholder="e.g. Walnut, Aluminum 6061" value="Plywood / Hardwood" /></label>
           </div>
   
-          <div id="cam-vector-fields" class="ui-section" style="display:none;">
-            <span class="ui-section-title">2.5D CAM (SVG / DXF)</span>
-            <label class="cfg-field">Default Tool
-              <select id="cam-tool-select"></select>
-            </label>
-            <label class="cfg-field">Default Operation
-              <select id="cam-op">
-                <option value="profile-outside">Profile (Outside)</option>
-                <option value="profile-inside">Profile (Inside)</option>
-                <option value="profile-on">On Path (Engrave / V-Bit)</option>
-                <option value="pocket">Pocket</option>
-                <option value="facing">Facing / Surfacing</option>
-                <option value="drill">Drill (Shape Centers)</option>
-                <option value="vcarve">V-Carve</option>
-              </select>
-            </label>
-            <label class="cfg-field">Default Depth (mm)
-              <input id="cam-depth" type="number" step="0.5" value="3.0" title="Target Depth (mm)" placeholder="Depth mm" />
-            </label>
-            <div style="font-size:11px; color:var(--text-muted); margin-top:2px;">Layers (cut order, strategy, tool &amp; depth overrides):</div>
-            <div id="cam-layers" style="display:flex; flex-direction:column; gap:6px; max-height:280px; overflow-y:auto; font-size:12px;"></div>
-          </div>
-  
           <div id="cam-raster-fields" class="ui-section" style="display:none;">
             <span class="ui-section-title">Raster Relief (PNG / JPG)</span>
-            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
-              <span style="font-size:12px; color:var(--text-secondary);">Roughing Passes (Optional)</span>
-              <button type="button" id="btn-raster-add-rough" class="btn" style="font-size:11px; padding:3px 8px;">+ Rough Bit</button>
-            </div>
-            <div id="raster-rough-list" style="display:flex; flex-direction:column; gap:4px;"></div>
-            <label class="cfg-field">Finish Tool
-              <select id="raster-tool-select"></select>
-            </label>
             <div class="cfg-grid-3">
               <label class="cfg-field">Width (mm) <input id="raster-width" type="number" step="5" min="5" value="100" /></label>
               <label class="cfg-field">Height (mm) <input id="raster-height" type="number" step="5" min="5" value="100" /></label>
               <label class="cfg-field">Max Depth <input id="raster-depth" type="number" step="0.5" min="0.5" value="6.0" /></label>
             </div>
+            <label class="cfg-field">Smooth Radius (px)
+              <input id="raster-smooth" type="number" step="1" min="0" max="10" value="1" />
+            </label>
             <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
               <input id="raster-invert" type="checkbox" style="width:auto;" /> Invert Height-Map
             </label>
+            <div style="font-size:11px; color:var(--text-muted);">Configure roughing &amp; finishing tools in the Tool Operations panel on the right.</div>
           </div>
   
           <div id="cam-mesh-fields" class="ui-section" style="display:none;">
@@ -385,6 +358,7 @@ export function renderAppShell(app: HTMLElement): void {
           </div>
         </div>
       </div>
+      <div id="splitter-left" class="panel-splitter" title="Drag to resize left panel (double-click to reset)"></div>
   
       <!-- DESIGN CENTER PANEL -->
       <div class="panel" data-modes="design">
@@ -530,56 +504,17 @@ export function renderAppShell(app: HTMLElement): void {
         </div>
         <textarea id="tools-gcode" rows="4" spellcheck="false" readonly placeholder="Generated wizard G-code appears here..."></textarea>
       </div>
+      <div id="splitter-right" class="panel-splitter" title="Drag to resize right panel (double-click to reset)"></div>
   
       <!-- RIGHT PANEL -->
       <div class="panel panel-right">
         <div data-modes="design" style="display:flex; flex-direction:column; gap:10px;">
-          <div id="cam-vector-params" style="display:none; flex-direction:column; gap:10px;">
-            <strong>CAM Parameters</strong>
-            <label style="font-size:12px;">Feed Rate (mm/min)
-              <input id="cam-feed" type="number" step="50" value="800" />
-            </label>
-            <label style="font-size:12px;">Plunge Rate (mm/min)
-              <input id="cam-plunge" type="number" step="25" value="200" />
-            </label>
-            <label style="font-size:12px;">Stepdown (mm)
-              <input id="cam-stepdown" type="number" step="0.5" min="0.5" value="3.0" />
-            </label>
-            <label style="font-size:12px;">Roughing / Rest Tool (mm, 0 = off)
-              <input id="cam-rest-diam" type="number" step="0.5" min="0" value="0" />
-            </label>
-            <div id="cam-vector-only-params" style="display:flex; flex-direction:column; gap:10px;">
-              <label style="font-size:12px;">Holding Tabs (Count / Width mm)
-                <div style="display:flex; gap:6px;">
-                  <input id="cam-tab-count" type="number" min="0" value="0" title="Tab Count" />
-                  <input id="cam-tab-width" type="number" step="1" value="4" title="Tab Width (mm)" />
-                </div>
-              </label>
-              <label style="font-size:12px;">Ramp Lead-in Length (mm)
-                <input id="cam-ramp" type="number" step="1" min="0" value="0" />
-              </label>
-              <label style="font-size:12px;">Joinery Corner Fillets
-                <select id="cam-fillet">
-                  <option value="">None</option>
-                  <option value="dogbone">Dogbone</option>
-                  <option value="tbone">T-Bone</option>
-                </select>
-              </label>
-              <label style="display:inline-flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; width:auto;">
-                <input id="cam-climb" type="checkbox" style="width:auto;" /> Climb Milling
-              </label>
+          <div id="cam-cards-section" style="display:none; flex-direction:column; gap:8px;">
+            <div style="display:flex; justify-content:space-between; align-items:center; gap:6px;">
+              <strong>Tool Operations</strong>
+              <button type="button" id="btn-add-cam-card" class="btn" style="font-size:11px; padding:3px 8px;">+ Add Tool</button>
             </div>
-            <div id="cam-raster-only-params" style="display:none; flex-direction:column; gap:10px;">
-              <label style="font-size:12px;">Finish Stepover (%)
-                <input id="raster-stepover-pct" type="number" step="1" min="1" max="100" value="15" />
-              </label>
-              <label style="font-size:12px;">Roughing Skin Allowance (mm)
-                <input id="raster-skin" type="number" step="0.1" min="0" value="0.5" />
-              </label>
-              <label style="font-size:12px;">Height-Map Smooth Radius (px)
-                <input id="raster-smooth" type="number" step="1" min="0" max="10" value="1" />
-              </label>
-            </div>
+            <div id="cam-cards-list" class="cam-cards-list"></div>
           </div>
           <div id="design-params-hint" style="font-size:12px; color:var(--text-muted);">
             Parameters appear here once a design file is selected.
@@ -1094,6 +1029,22 @@ export function renderAppShell(app: HTMLElement): void {
             <button id="btn-close-cancel" class="btn">Cancel</button>
             <button id="btn-close-discard" class="btn btn-stop">Discard and Close</button>
             <button id="btn-close-save-all" class="btn btn-primary">Save All &amp; Close</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div id="app-dialog-modal" class="modal-backdrop" style="z-index:2500;">
+      <div class="modal-card" style="width:min(440px,100%);">
+        <div class="modal-header">
+          <strong id="app-dialog-title">Confirm</strong>
+          <button id="app-dialog-x" class="btn btn-icon">✕</button>
+        </div>
+        <div class="modal-body" style="min-height:auto;">
+          <div id="app-dialog-message" style="font-size:13px; color:var(--text-secondary); white-space:pre-line; line-height:1.45;"></div>
+          <input id="app-dialog-input" type="text" style="display:none;" />
+          <div style="display:flex; gap:8px; justify-content:flex-end; margin-top:6px;">
+            <button id="app-dialog-cancel" class="btn">Cancel</button>
+            <button id="app-dialog-ok" class="btn btn-primary">OK</button>
           </div>
         </div>
       </div>

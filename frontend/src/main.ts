@@ -11,6 +11,15 @@ import {
   postJSON,
 } from './api';
 import { renderAppShell } from './layout';
+import {
+  VectorOpCard,
+  RasterPassCard,
+  LayerGroup,
+  makeDefaultVectorCard,
+  makeDefaultRasterCard,
+  renderVectorCards,
+  renderRasterCards,
+} from './cam-cards';
 
 const sessionId = `ui-${Math.random().toString(36).slice(2, 10)}`;
 
@@ -23,6 +32,225 @@ const runViewport = new Viewport3D(document.getElementById('run-viewport')!);
 const toolsViewport = new Viewport3D(document.getElementById('tools-viewport')!);
 const consoleEl = document.getElementById('console-log')!;
 const workspaceEl = document.getElementById('workspace')!;
+
+function initPanelSplitters(): void {
+  const MIN_PANEL_W = 220;
+  const MAX_PANEL_W = 800;
+  const MIN_CENTER_W = 320;
+  const LEFT_DEFAULT = 290;
+  const RIGHT_DEFAULT = 310;
+  const TOOLS_DEFAULT = 360;
+
+  const readStoredWidth = (key: string, fallback: number): number => {
+    try {
+      const raw = localStorage.getItem(key);
+      if (!raw) return fallback;
+      const n = parseInt(raw, 10);
+      return Number.isFinite(n) && n >= MIN_PANEL_W && n <= MAX_PANEL_W ? n : fallback;
+    } catch {
+      return fallback;
+    }
+  };
+
+  let leftW = readStoredWidth('cnc_left_panel_w', LEFT_DEFAULT);
+  let rightW = readStoredWidth('cnc_right_panel_w', RIGHT_DEFAULT);
+  let toolsW = readStoredWidth('cnc_tools_panel_w', TOOLS_DEFAULT);
+
+  const applyWidths = (): void => {
+    workspaceEl.style.setProperty('--left-panel-w', `${leftW}px`);
+    workspaceEl.style.setProperty('--right-panel-w', `${rightW}px`);
+    workspaceEl.style.setProperty('--tools-panel-w', `${toolsW}px`);
+  };
+  applyWidths();
+
+  const attachSplitter = (el: HTMLElement | null, side: 'left' | 'right'): void => {
+    if (!el) return;
+    el.addEventListener('dblclick', () => {
+      const mode = workspaceEl.getAttribute('data-mode') || 'design';
+      if (side === 'left') {
+        if (mode === 'tools') {
+          toolsW = TOOLS_DEFAULT;
+          try { localStorage.removeItem('cnc_tools_panel_w'); } catch {}
+        } else {
+          leftW = LEFT_DEFAULT;
+          try { localStorage.removeItem('cnc_left_panel_w'); } catch {}
+        }
+      } else {
+        rightW = RIGHT_DEFAULT;
+        try { localStorage.removeItem('cnc_right_panel_w'); } catch {}
+      }
+      applyWidths();
+    });
+
+    el.addEventListener('pointerdown', (ev: PointerEvent) => {
+      if (ev.button !== 0) return;
+      ev.preventDefault();
+      el.setPointerCapture(ev.pointerId);
+      el.classList.add('dragging');
+      document.body.style.cursor = 'col-resize';
+      document.body.style.userSelect = 'none';
+
+      const rect = workspaceEl.getBoundingClientRect();
+      const mode = workspaceEl.getAttribute('data-mode') || 'design';
+
+      const onMove = (moveEv: PointerEvent): void => {
+        const availW = rect.width - 20; // padding (10px * 2)
+        if (side === 'left') {
+          const otherW = mode === 'tools' ? 0 : rightW + 20;
+          const maxW = Math.max(MIN_PANEL_W, Math.min(MAX_PANEL_W, availW - otherW - MIN_CENTER_W));
+          const next = Math.round(Math.max(MIN_PANEL_W, Math.min(maxW, moveEv.clientX - rect.left - 10)));
+          if (mode === 'tools') {
+            toolsW = next;
+          } else {
+            leftW = next;
+          }
+        } else {
+          const otherW = mode === 'sim' ? 10 : leftW + 20;
+          const maxW = Math.max(MIN_PANEL_W, Math.min(MAX_PANEL_W, availW - otherW - MIN_CENTER_W));
+          const next = Math.round(Math.max(MIN_PANEL_W, Math.min(maxW, rect.right - 10 - moveEv.clientX)));
+          rightW = next;
+        }
+        applyWidths();
+      };
+
+      const onUp = (): void => {
+        el.classList.remove('dragging');
+        document.body.style.cursor = '';
+        document.body.style.userSelect = '';
+        el.removeEventListener('pointermove', onMove);
+        el.removeEventListener('pointerup', onUp);
+        el.removeEventListener('pointercancel', onUp);
+        try {
+          if (side === 'left') {
+            if (mode === 'tools') localStorage.setItem('cnc_tools_panel_w', String(toolsW));
+            else localStorage.setItem('cnc_left_panel_w', String(leftW));
+          } else {
+            localStorage.setItem('cnc_right_panel_w', String(rightW));
+          }
+        } catch {
+          // Ignore storage quota errors
+        }
+      };
+
+      el.addEventListener('pointermove', onMove);
+      el.addEventListener('pointerup', onUp);
+      el.addEventListener('pointercancel', onUp);
+    });
+  };
+
+  attachSplitter(document.getElementById('splitter-left'), 'left');
+  attachSplitter(document.getElementById('splitter-right'), 'right');
+}
+
+initPanelSplitters();
+
+interface DialogOptions {
+  title?: string;
+  okText?: string;
+  cancelText?: string;
+  danger?: boolean;
+}
+
+function showConfirm(message: string, opts: DialogOptions = {}): Promise<boolean> {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('app-dialog-modal')!;
+    const titleEl = document.getElementById('app-dialog-title')!;
+    const msgEl = document.getElementById('app-dialog-message')!;
+    const inputEl = document.getElementById('app-dialog-input') as HTMLInputElement;
+    const btnOk = document.getElementById('app-dialog-ok') as HTMLButtonElement;
+    const btnCancel = document.getElementById('app-dialog-cancel') as HTMLButtonElement;
+    const btnX = document.getElementById('app-dialog-x') as HTMLButtonElement;
+
+    titleEl.textContent = opts.title || 'Confirm';
+    msgEl.textContent = message;
+    inputEl.style.display = 'none';
+    btnOk.textContent = opts.okText || 'OK';
+    btnCancel.textContent = opts.cancelText || 'Cancel';
+    btnOk.className = `btn ${opts.danger ? 'btn-stop' : 'btn-primary'}`;
+
+    const cleanup = (result: boolean) => {
+      modal.classList.remove('open');
+      btnOk.removeEventListener('click', onOk);
+      btnCancel.removeEventListener('click', onCancel);
+      btnX.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(result);
+    };
+    const onOk = () => cleanup(true);
+    const onCancel = () => cleanup(false);
+    const onBackdrop = (ev: MouseEvent) => {
+      if (ev.target === modal) cleanup(false);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') cleanup(false);
+      else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        cleanup(true);
+      }
+    };
+
+    btnOk.addEventListener('click', onOk);
+    btnCancel.addEventListener('click', onCancel);
+    btnX.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+    modal.classList.add('open');
+    btnOk.focus();
+  });
+}
+
+function showPrompt(title: string, defaultValue = '', okText = 'OK'): Promise<string | null> {
+  return new Promise((resolve) => {
+    const modal = document.getElementById('app-dialog-modal')!;
+    const titleEl = document.getElementById('app-dialog-title')!;
+    const msgEl = document.getElementById('app-dialog-message')!;
+    const inputEl = document.getElementById('app-dialog-input') as HTMLInputElement;
+    const btnOk = document.getElementById('app-dialog-ok') as HTMLButtonElement;
+    const btnCancel = document.getElementById('app-dialog-cancel') as HTMLButtonElement;
+    const btnX = document.getElementById('app-dialog-x') as HTMLButtonElement;
+
+    titleEl.textContent = title;
+    msgEl.textContent = '';
+    inputEl.style.display = 'block';
+    inputEl.value = defaultValue;
+    btnOk.textContent = okText;
+    btnCancel.textContent = 'Cancel';
+    btnOk.className = 'btn btn-primary';
+
+    const cleanup = (result: string | null) => {
+      modal.classList.remove('open');
+      inputEl.style.display = 'none';
+      btnOk.removeEventListener('click', onOk);
+      btnCancel.removeEventListener('click', onCancel);
+      btnX.removeEventListener('click', onCancel);
+      modal.removeEventListener('click', onBackdrop);
+      document.removeEventListener('keydown', onKey);
+      resolve(result);
+    };
+    const onOk = () => cleanup(inputEl.value);
+    const onCancel = () => cleanup(null);
+    const onBackdrop = (ev: MouseEvent) => {
+      if (ev.target === modal) cleanup(null);
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') cleanup(null);
+      else if (ev.key === 'Enter') {
+        ev.preventDefault();
+        cleanup(inputEl.value);
+      }
+    };
+
+    btnOk.addEventListener('click', onOk);
+    btnCancel.addEventListener('click', onCancel);
+    btnX.addEventListener('click', onCancel);
+    modal.addEventListener('click', onBackdrop);
+    document.addEventListener('keydown', onKey);
+    modal.classList.add('open');
+    inputEl.focus();
+    inputEl.select();
+  });
+}
 let jogStep = 1;
 let designInUse = false;
 let simInUse = false;
@@ -42,10 +270,11 @@ function updateControlStates(): void {
 
   // Design / CAM
   const kind = activeProject()?.sourceKind ?? 'none';
-  const checkedLayers = document.querySelectorAll('.cam-layer-chk:checked').length;
+  const hasVectorPass = activeVectorCards.some((c) => c.enabled && c.layers.length > 0);
+  const hasRasterPass = activeRasterCards.some((c) => c.enabled);
   const canGenerate =
-    (kind === 'vector' && importedShapes.length > 0 && checkedLayers > 0) ||
-    (kind === 'raster' && rasterBase64.length > 0) ||
+    (kind === 'vector' && importedShapes.length > 0 && hasVectorPass) ||
+    (kind === 'raster' && rasterBase64.length > 0 && hasRasterPass) ||
     kind === 'mesh';
   setDisabled('btn-design-generate', !canGenerate);
   setDisabled('btn-save-gcode', !designGcode);
@@ -261,8 +490,6 @@ document.getElementById('run-gcode')!.addEventListener('input', () => {
   updateControlStates();
 });
 
-document.getElementById('cam-layers')!.addEventListener('change', updateControlStates);
-
 function getSimSpeedPct(): number {
   return parseFloat((document.getElementById('sim-speed') as HTMLSelectElement).value) || 100;
 }
@@ -358,8 +585,11 @@ function getActiveSimTool(): { type: string; diameterMm: number; angleDeg?: numb
     const r = valNum('mesh-radius', 3);
     return { type: cType === 'spherical' ? 'ball' : 'flat', diameterMm: r * 2 };
   }
-  const selId = kind === 'raster' ? rasterToolSelect?.value : camToolSelect?.value;
-  const t = loadedTools.find((x) => x.id === selId);
+  const selId =
+    kind === 'raster'
+      ? (activeRasterCards.find((c) => c.enabled && c.role === 'finish') || activeRasterCards.find((c) => c.enabled))?.toolId
+      : activeVectorCards.find((c) => c.enabled)?.toolId;
+  const t = loadedTools.find((x) => x.id === selId) || loadedTools[0];
   if (t) {
     return { type: t.type, diameterMm: t.diameterMm, angleDeg: t.angleDeg, fluteLengthMm: t.fluteLengthMm };
   }
@@ -1038,7 +1268,14 @@ document.getElementById('btn-clear-run')!.addEventListener('click', async () => 
   document.getElementById('run-progress-text')!.textContent = 'Idle (0%)';
   (document.getElementById('run-progress-bar') as HTMLProgressElement).value = 0;
 
-  if (runQueue.length > 0 && window.confirm(`Load the next queued job "${runQueue[0].name}"?\nClick Cancel to leave Machine Control empty.`)) {
+  if (
+    runQueue.length > 0 &&
+    (await showConfirm(`Load the next queued job "${runQueue[0].name}"?`, {
+      title: 'Load Next Queued Job',
+      okText: 'Load Job',
+      cancelText: 'Leave Empty',
+    }))
+  ) {
     const next = runQueue.shift()!;
     renderRunQueue();
     runInUse = true;
@@ -1592,8 +1829,10 @@ const profileSelect = document.getElementById('profile-select') as HTMLSelectEle
 const cfgMachineList = document.getElementById('cfg-machine-list')!;
 const cfgToolFilter = document.getElementById('cfg-tool-filter') as HTMLSelectElement;
 const cfgToolList = document.getElementById('cfg-tool-list')!;
-const camToolSelect = document.getElementById('cam-tool-select') as HTMLSelectElement;
-const rasterToolSelect = document.getElementById('raster-tool-select') as HTMLSelectElement;
+
+let activeVectorCards: VectorOpCard[] = [];
+let activeRasterCards: RasterPassCard[] = [];
+let expandedCamCardId = '';
 
 const machineModal = document.getElementById('machine-modal')!;
 const toolModal = document.getElementById('tool-modal')!;
@@ -1841,7 +2080,11 @@ document.getElementById('cfg-machine-save')!.addEventListener('click', async () 
 document.getElementById('cfg-machine-del')!.addEventListener('click', async () => {
   if (!editingMachineId) return;
   const found = loadedProfiles.find((p) => p.id === editingMachineId);
-  if (!window.confirm(`Delete machine profile "${found?.name || editingMachineId}"?`)) return;
+  if (!(await showConfirm(`Delete machine profile "${found?.name || editingMachineId}"?`, {
+    title: 'Delete Machine Profile',
+    okText: 'Delete',
+    danger: true,
+  }))) return;
   try {
     const res = await fetch(`/api/profiles/${encodeURIComponent(editingMachineId)}`, { method: 'DELETE' });
     const data = await res.json();
@@ -1922,9 +2165,10 @@ document.getElementById('cfg-m-test-conn')!.addEventListener('click', async () =
 
 document.getElementById('cfg-m-detect-limits')!.addEventListener('click', async () => {
   if (
-    !window.confirm(
-      'Ensure the work area is clear and limit switches are wired.\n\nThis will home ($H) the machine and slowly step Z, X, and Y to their far limit switches to measure travel.'
-    )
+    !(await showConfirm(
+      'Ensure the work area is clear and limit switches are wired.\n\nThis will home ($H) the machine and slowly step Z, X, and Y to their far limit switches to measure travel.',
+      { title: 'Detect Machine Limits', okText: 'Start Detection' }
+    ))
   ) {
     return;
   }
@@ -2119,13 +2363,6 @@ function closeToolModal(): void {
   toolModal.classList.remove('open');
 }
 
-function applyCamTool(t: ToolDefinition): void {
-  setVal('cam-stepdown', t.stepdownMm);
-  setVal('cam-feed', t.feedMmPerMin);
-  setVal('cam-plunge', t.plungeMmPerMin);
-  if (t.stepoverPct > 0) setVal('raster-stepover-pct', t.stepoverPct);
-}
-
 function renderToolList(): void {
   const filter = cfgToolFilter.value;
   const filtered = filter === 'all' ? loadedTools : loadedTools.filter((t) => t.type === filter);
@@ -2160,7 +2397,11 @@ function renderToolList(): void {
 document.getElementById('cfg-tool-del')!.addEventListener('click', async () => {
   if (!editingToolId) return;
   const found = loadedTools.find((t) => t.id === editingToolId);
-  if (!window.confirm(`Delete tool "${found?.name || editingToolId}"?`)) return;
+  if (!(await showConfirm(`Delete tool "${found?.name || editingToolId}"?`, {
+    title: 'Delete Tool',
+    okText: 'Delete',
+    danger: true,
+  }))) return;
   try {
     const res = await fetch(`/api/tools/${encodeURIComponent(editingToolId)}`, { method: 'DELETE' });
     const data = await res.json();
@@ -2177,23 +2418,6 @@ function renderToolSelects(): void {
   const allOpts = loadedTools
     .map((t) => `<option value="${escapeHTML(t.id)}">T${t.number}: ${escapeHTML(t.name)} (${t.diameterMm}mm)</option>`)
     .join('');
-  const prevCam = camToolSelect.value;
-  camToolSelect.innerHTML = allOpts;
-  if (prevCam && loadedTools.some((t) => t.id === prevCam)) {
-    camToolSelect.value = prevCam;
-  } else if (loadedTools.length > 0) {
-    camToolSelect.value = loadedTools[0].id;
-    applyCamTool(loadedTools[0]);
-  }
-
-  const prevRaster = rasterToolSelect.value;
-  rasterToolSelect.innerHTML = allOpts;
-  if (prevRaster && loadedTools.some((t) => t.id === prevRaster)) {
-    rasterToolSelect.value = prevRaster;
-  } else {
-    const ball = loadedTools.find((t) => t.type === 'ball') || loadedTools[0];
-    if (ball) rasterToolSelect.value = ball.id;
-  }
 
   const surfSel = document.getElementById('wiz-surf-tool') as HTMLSelectElement | null;
   if (surfSel) {
@@ -2207,23 +2431,8 @@ function renderToolSelects(): void {
     }
   }
 
-  document.querySelectorAll<HTMLSelectElement>('.cam-layer-tool').forEach((sel) => {
-    const prev = sel.value;
-    sel.innerHTML = `<option value="">Default Tool</option>${allOpts}`;
-    if (prev && loadedTools.some((t) => t.id === prev)) {
-      sel.value = prev;
-    }
-  });
-
-  document.querySelectorAll<HTMLSelectElement>('.raster-rough-tool').forEach((sel) => {
-    const prev = sel.value;
-    sel.innerHTML = allOpts;
-    if (prev && loadedTools.some((t) => t.id === prev)) {
-      sel.value = prev;
-    }
-  });
-
   renderToolList();
+  syncCamCardsUI();
 }
 
 async function refreshTools(): Promise<void> {
@@ -2234,14 +2443,6 @@ async function refreshTools(): Promise<void> {
 }
 
 cfgToolFilter.addEventListener('change', () => renderToolList());
-camToolSelect.addEventListener('change', () => {
-  const found = loadedTools.find((t) => t.id === camToolSelect.value);
-  if (found) applyCamTool(found);
-});
-rasterToolSelect.addEventListener('change', () => {
-  const found = loadedTools.find((t) => t.id === rasterToolSelect.value);
-  if (found) applyCamTool(found);
-});
 
 document.getElementById('cfg-tool-new')!.addEventListener('click', () => openToolModal(null));
 document.getElementById('tool-modal-close')!.addEventListener('click', closeToolModal);
@@ -2427,31 +2628,12 @@ function isHiddenByDefaultLayer(layer: string, color: string): boolean {
   return false;
 }
 
-interface LayerOpConfig {
-  key: string;
-  enabled: boolean;
-  op: string;
-  toolId: string;
-  depth: string;
-}
-
 function shapeLayerKey(sh: ImportedShape): string {
   return `${sh.layer || 'default'}|${sh.color || '#000000'}`;
 }
 
-function readLayerOpsFromUI(): LayerOpConfig[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('.cam-layer-row')).map((row) => ({
-    key: row.dataset.layerKey || '',
-    enabled: (row.querySelector('.cam-layer-chk') as HTMLInputElement).checked,
-    op: (row.querySelector('.cam-layer-op') as HTMLSelectElement).value,
-    toolId: (row.querySelector('.cam-layer-tool') as HTMLSelectElement).value,
-    depth: (row.querySelector('.cam-layer-depth') as HTMLInputElement).value.trim(),
-  }));
-}
-
-function renderLayerCheckboxes(shapes: ImportedShape[], savedOps?: LayerOpConfig[]): void {
-  const container = document.getElementById('cam-layers')!;
-  const groups = new Map<string, { key: string; label: string; count: number; white: boolean }>();
+function getLayerGroupsFromShapes(shapes: ImportedShape[]): LayerGroup[] {
+  const groups = new Map<string, LayerGroup>();
   for (const sh of shapes) {
     const key = shapeLayerKey(sh);
     const existing = groups.get(key);
@@ -2462,85 +2644,70 @@ function renderLayerCheckboxes(shapes: ImportedShape[], savedOps?: LayerOpConfig
       groups.set(key, { key, label, count: 1, white: isHiddenByDefaultLayer(sh.layer, sh.color) });
     }
   }
+  return Array.from(groups.values());
+}
 
-  const savedByKey = new Map<string, LayerOpConfig>();
-  const ordered: { key: string; label: string; count: number; white: boolean }[] = [];
-  if (Array.isArray(savedOps)) {
-    for (const s of savedOps) {
-      savedByKey.set(s.key, s);
-      const grp = groups.get(s.key);
-      if (grp) {
-        ordered.push(grp);
-        groups.delete(s.key);
-      }
+function syncCamCardsUI(): void {
+  const listEl = document.getElementById('cam-cards-list');
+  if (!listEl) return;
+  const kind = activeProject()?.sourceKind ?? 'none';
+  const cb = {
+    onToggleExpand: (id: string) => {
+      expandedCamCardId = expandedCamCardId === id ? '' : id;
+      syncCamCardsUI();
+    },
+    onChange: () => {
+      markActiveProjectDirty();
+      updateControlStates();
+    },
+    onRerender: () => {
+      markActiveProjectDirty();
+      syncCamCardsUI();
+      updateControlStates();
+    },
+  };
+
+  if (kind === 'vector') {
+    const groups = getLayerGroupsFromShapes(importedShapes);
+    if (activeVectorCards.length === 0 && loadedTools.length > 0) {
+      const visibleKeys = groups.filter((g) => !g.white).map((g) => g.key);
+      activeVectorCards = [makeDefaultVectorCard(loadedTools[0], visibleKeys)];
     }
-  }
-  for (const grp of groups.values()) ordered.push(grp);
-
-  const toolOpts = loadedTools
-    .map((t) => `<option value="${escapeHTML(t.id)}">T${t.number}: ${escapeHTML(t.name)} (${t.diameterMm}mm)</option>`)
-    .join('');
-
-  container.innerHTML = '';
-  for (const g of ordered) {
-    const saved = savedByKey.get(g.key);
-    const row = document.createElement('div');
-    row.className = 'cam-layer-row';
-    row.dataset.layerKey = g.key;
-    row.innerHTML = `
-      <div class="cam-layer-head">
-        <label class="cam-layer-title">
-          <input type="checkbox" class="cam-layer-chk" value="${escapeHTML(g.key)}" ${(saved ? saved.enabled : !g.white) ? 'checked' : ''} style="width:auto;" />
-          <span title="${escapeHTML(g.label)} (${g.count})">${escapeHTML(g.label)} (${g.count})</span>
-        </label>
-        <div class="cam-layer-order">
-          <button type="button" class="btn btn-icon cam-layer-up" title="Move layer up">↑</button>
-          <button type="button" class="btn btn-icon cam-layer-down" title="Move layer down">↓</button>
-        </div>
-      </div>
-      <div class="cam-layer-controls">
-        <select class="cam-layer-op" title="Operation override">
-          <option value="">Default Op</option>
-          <option value="profile-outside">Profile (Outside)</option>
-          <option value="profile-inside">Profile (Inside)</option>
-          <option value="profile-on">On Path (Engrave)</option>
-          <option value="pocket">Pocket</option>
-          <option value="facing">Facing</option>
-          <option value="drill">Drill</option>
-          <option value="vcarve">V-Carve</option>
-        </select>
-        <select class="cam-layer-tool" title="Tool override">
-          <option value="">Default Tool</option>
-          ${toolOpts}
-        </select>
-        <input type="number" class="cam-layer-depth" step="0.5" min="0" placeholder="Depth" title="Target depth override (mm)" />
-      </div>
-    `;
-    const opSel = row.querySelector('.cam-layer-op') as HTMLSelectElement;
-    const toolSel = row.querySelector('.cam-layer-tool') as HTMLSelectElement;
-    const depthIn = row.querySelector('.cam-layer-depth') as HTMLInputElement;
-    if (saved?.op) opSel.value = saved.op;
-    if (saved?.toolId && loadedTools.some((t) => t.id === saved.toolId)) toolSel.value = saved.toolId;
-    if (saved?.depth) depthIn.value = saved.depth;
-
-    row.querySelector('.cam-layer-up')!.addEventListener('click', () => {
-      if (row.previousElementSibling) {
-        container.insertBefore(row, row.previousElementSibling);
-        markActiveProjectDirty();
-      }
-    });
-    row.querySelector('.cam-layer-down')!.addEventListener('click', () => {
-      if (row.nextElementSibling) {
-        container.insertBefore(row.nextElementSibling, row);
-        markActiveProjectDirty();
-      }
-    });
-    row.querySelectorAll('input, select').forEach((el) => {
-      el.addEventListener('change', () => markActiveProjectDirty());
-    });
-    container.appendChild(row);
+    renderVectorCards(listEl, activeVectorCards, loadedTools, groups, expandedCamCardId, cb);
+  } else if (kind === 'raster') {
+    if (activeRasterCards.length === 0 && loadedTools.length > 0) {
+      const finishTool = loadedTools.find((t) => t.type === 'ball') || loadedTools[0];
+      activeRasterCards = [makeDefaultRasterCard('finish', finishTool)];
+    }
+    renderRasterCards(listEl, activeRasterCards, loadedTools, expandedCamCardId, cb);
+  } else {
+    listEl.innerHTML = '';
   }
 }
+
+document.getElementById('btn-add-cam-card')?.addEventListener('click', () => {
+  const kind = activeProject()?.sourceKind ?? 'none';
+  if (kind === 'vector') {
+    const groups = getLayerGroupsFromShapes(importedShapes);
+    const visibleKeys = groups.filter((g) => !g.white).map((g) => g.key);
+    const card = makeDefaultVectorCard(loadedTools[0], visibleKeys);
+    activeVectorCards.push(card);
+    expandedCamCardId = card.id;
+  } else if (kind === 'raster') {
+    const flatTool = loadedTools.find((t) => t.type === 'flat') ?? loadedTools[0];
+    const card = makeDefaultRasterCard('rough', flatTool);
+    const firstFinishIdx = activeRasterCards.findIndex((c) => c.role === 'finish');
+    if (firstFinishIdx >= 0) {
+      activeRasterCards.splice(firstFinishIdx, 0, card);
+    } else {
+      activeRasterCards.push(card);
+    }
+    expandedCamCardId = card.id;
+  }
+  markActiveProjectDirty();
+  syncCamCardsUI();
+  updateControlStates();
+});
 
 designViewport.setStockVisible(false);
 runViewport.setStockVisible(false);
@@ -2568,7 +2735,11 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
     originalShapes = doc.shapes || [];
     importedShapes = originalShapes;
     resetTransformInputs();
-    renderLayerCheckboxes(importedShapes);
+    const groups = getLayerGroupsFromShapes(importedShapes);
+    const visibleKeys = groups.filter((g) => !g.white).map((g) => g.key);
+    activeVectorCards = loadedTools.length > 0 ? [makeDefaultVectorCard(loadedTools[0], visibleKeys)] : [];
+    expandedCamCardId = activeVectorCards[0]?.id || '';
+    syncCamCardsUI();
     log(`Imported ${importedShapes.length} shapes from ${label} (${doc.widthMm.toFixed(1)}x${doc.heightMm.toFixed(1)}mm)`);
     if (Array.isArray(doc.warnings)) {
       for (const w of doc.warnings) log(`⚠ Warning: ${w}`);
@@ -2583,7 +2754,10 @@ async function importVectorContent(format: 'svg' | 'dxf', content: string, label
 
 document.getElementById('btn-reload-source')!.addEventListener('click', async () => {
   if (!inspectedSourceData) return;
-  if (designInUse && !window.confirm('Design / CAM already has a file open. Replace it with the source file?')) {
+  if (designInUse && !(await showConfirm('Design / CAM already has a file open. Replace it with the source file?', {
+    title: 'Replace Open Design',
+    okText: 'Replace',
+  }))) {
     return;
   }
   currentSourcePath = inspectedSourceData.sourcePath || inspectedSourceData.fileName;
@@ -2606,11 +2780,8 @@ document.getElementById('btn-reload-source')!.addEventListener('click', async ()
 
 function setDesignFileKind(kind: 'none' | 'vector' | 'raster' | 'mesh'): void {
   document.getElementById('design-hint')!.style.display = kind === 'none' ? 'block' : 'none';
-  document.getElementById('cam-vector-fields')!.style.display = kind === 'vector' ? 'flex' : 'none';
   document.getElementById('cam-transform-card')!.style.display = kind !== 'none' ? 'flex' : 'none';
-  document.getElementById('cam-vector-params')!.style.display = (kind === 'vector' || kind === 'raster') ? 'flex' : 'none';
-  document.getElementById('cam-vector-only-params')!.style.display = kind === 'vector' ? 'flex' : 'none';
-  document.getElementById('cam-raster-only-params')!.style.display = kind === 'raster' ? 'flex' : 'none';
+  document.getElementById('cam-cards-section')!.style.display = (kind === 'vector' || kind === 'raster') ? 'flex' : 'none';
   document.getElementById('cam-raster-fields')!.style.display = kind === 'raster' ? 'flex' : 'none';
   document.getElementById('cam-mesh-fields')!.style.display = kind === 'mesh' ? 'flex' : 'none';
   document.getElementById('btn-design-generate')!.style.display = kind !== 'none' ? 'block' : 'none';
@@ -2624,6 +2795,7 @@ function setDesignFileKind(kind: 'none' | 'vector' | 'raster' | 'mesh'): void {
   } else {
     paramsHint.style.display = 'none';
   }
+  syncCamCardsUI();
   updateControlStates();
 }
 
@@ -2681,8 +2853,9 @@ async function loadDesignPayload(
       };
       img.src = `data:image/png;base64,${rasterBase64}`;
     }
-    const finishTool = loadedTools.find((t) => t.id === rasterToolSelect.value);
-    if (finishTool) applyCamTool(finishTool);
+    const finishTool = loadedTools.find((t) => t.type === 'ball') || loadedTools[0];
+    activeRasterCards = finishTool ? [makeDefaultRasterCard('finish', finishTool)] : [];
+    expandedCamCardId = activeRasterCards[0]?.id || '';
     setDesignFileKind('raster');
     document.getElementById('design-summary')!.textContent = 'Loaded image — click Generate Relief';
     log(`Loaded raster image: ${fileName}`);
@@ -2778,11 +2951,14 @@ async function generateVectorToolpath(): Promise<void> {
     log('Import an SVG or DXF file first');
     return;
   }
-  const layerConfigs = readLayerOpsFromUI().filter((cfg) => cfg.enabled);
-  const activeKeys = new Set(layerConfigs.map((cfg) => cfg.key));
+  const enabledCards = activeVectorCards.filter((c) => c.enabled && c.layers.length > 0);
+  const activeKeys = new Set<string>();
+  for (const c of enabledCards) {
+    for (const k of c.layers) activeKeys.add(k);
+  }
   let selectedShapes = baseShapes.filter((s) => activeKeys.has(shapeLayerKey(s)));
   if (selectedShapes.length === 0) {
-    log('Select at least one layer/color to cut');
+    log('Enable at least one tool operation with at least one layer to cut');
     return;
   }
 
@@ -2815,18 +2991,6 @@ async function generateVectorToolpath(): Promise<void> {
       return;
     }
   }
-  const defaultOpVal = (document.getElementById('cam-op') as HTMLSelectElement).value;
-  const defaultDepth = parseFloat((document.getElementById('cam-depth') as HTMLInputElement).value) || 3;
-  const defaultTool = loadedTools.find((t) => t.id === camToolSelect.value);
-  const defaultFeed = parseFloat((document.getElementById('cam-feed') as HTMLInputElement).value) || 800;
-  const defaultPlunge = parseFloat((document.getElementById('cam-plunge') as HTMLInputElement).value) || 200;
-  const defaultStepdown = Math.max(0.1, parseFloat((document.getElementById('cam-stepdown') as HTMLInputElement).value) || Math.min(defaultDepth, 3));
-  const tabCount = parseInt((document.getElementById('cam-tab-count') as HTMLInputElement).value, 10) || 0;
-  const tabWidth = parseFloat((document.getElementById('cam-tab-width') as HTMLInputElement).value) || 4;
-  const rampLengthMm = parseFloat((document.getElementById('cam-ramp') as HTMLInputElement).value) || 0;
-  const climb = (document.getElementById('cam-climb') as HTMLInputElement).checked;
-  const restRoughDiamMm = parseFloat((document.getElementById('cam-rest-diam') as HTMLInputElement).value) || 0;
-  const fillet = (document.getElementById('cam-fillet') as HTMLSelectElement).value;
 
   const shapesByLayer = new Map<string, ImportedShape[]>();
   for (const sh of selectedShapes) {
@@ -2837,38 +3001,35 @@ async function generateVectorToolpath(): Promise<void> {
   }
 
   const operations: Record<string, any>[] = [];
-  for (const cfg of layerConfigs) {
-    const layerShapes = shapesByLayer.get(cfg.key);
-    if (!layerShapes || layerShapes.length === 0) continue;
+  for (const card of enabledCards) {
+    const layerShapes: ImportedShape[] = [];
+    for (const k of card.layers) {
+      const list = shapesByLayer.get(k);
+      if (list) layerShapes.push(...list);
+    }
+    if (layerShapes.length === 0) continue;
 
-    const opVal = cfg.op || defaultOpVal;
-    const depthOverride = parseFloat(cfg.depth);
-    const depth = Number.isFinite(depthOverride) && depthOverride > 0 ? depthOverride : defaultDepth;
-    const useOverrideTool = Boolean(cfg.toolId);
-    const layerTool = useOverrideTool
-      ? loadedTools.find((t) => t.id === cfg.toolId) ?? defaultTool
-      : defaultTool;
-
-    const diam = layerTool?.diameterMm ?? 6.35;
-    const feed = useOverrideTool ? (layerTool?.feedMmPerMin || defaultFeed) : defaultFeed;
-    const plunge = useOverrideTool ? (layerTool?.plungeMmPerMin || defaultPlunge) : defaultPlunge;
-    const stepdown = Math.max(
-      0.1,
-      useOverrideTool ? (layerTool?.stepdownMm || Math.min(depth, 3)) : defaultStepdown
-    );
+    const cardTool = loadedTools.find((t) => t.id === card.toolId) ?? loadedTools[0];
+    const diam = cardTool?.diameterMm ?? 6.35;
+    const depth = Math.max(0.1, card.depthMm || 3);
+    const feed = Math.max(10, card.feedMmPerMin || 800);
+    const plunge = Math.max(10, card.plungeMmPerMin || 200);
+    const stepdown = Math.max(0.1, card.stepdownMm || Math.min(depth, 3));
+    const stepoverPct = Math.max(1, Math.min(100, card.stepoverPct || 50));
+    const spindleRpm = Math.max(1000, card.spindleRpm || 14000);
 
     const kind =
-      opVal === 'pocket'
+      card.op === 'pocket'
         ? 'pocket'
-        : opVal === 'facing'
+        : card.op === 'facing'
           ? 'facing'
-          : opVal === 'drill'
+          : card.op === 'drill'
             ? 'drill'
-            : opVal === 'vcarve'
+            : card.op === 'vcarve'
               ? 'vcarve'
               : 'profile';
     const profileSide =
-      opVal === 'profile-inside' ? 'inside' : opVal === 'profile-on' ? 'on' : 'outside';
+      card.op === 'profile-inside' ? 'inside' : card.op === 'profile-on' ? 'on' : 'outside';
 
     let facingW = 0;
     let facingH = 0;
@@ -2898,30 +3059,31 @@ async function generateVectorToolpath(): Promise<void> {
       widthMm: facingW,
       heightMm: facingH,
       targetDepthMm: depth,
-      rampLengthMm,
-      climb,
-      restRoughDiamMm,
-      fillet,
-      tabs: tabCount > 0 ? { count: tabCount, widthMm: tabWidth, heightMm: Math.min(depth * 0.5, 2) } : undefined,
+      rampLengthMm: Math.max(0, card.rampLengthMm || 0),
+      climb: Boolean(card.climb),
+      restRoughDiamMm: Math.max(0, card.restRoughDiamMm || 0),
+      fillet: card.fillet || '',
+      tabs: card.tabCount > 0 ? { count: card.tabCount, widthMm: Math.max(0.5, card.tabWidthMm || 4), heightMm: Math.min(depth * 0.5, 2) } : undefined,
       tool: {
-        number: layerTool?.number ?? 1,
-        name: layerTool?.name ?? `${diam}mm`,
-        type: layerTool?.type ?? 'flat',
+        number: cardTool?.number ?? 1,
+        name: cardTool?.name ?? `${diam}mm`,
+        type: cardTool?.type ?? 'flat',
         diameterMm: diam,
-        fluteLengthMm: layerTool?.fluteLengthMm ?? 20,
-        maxCutDepthMm: layerTool?.maxCutDepthMm ?? 0,
-        angleDeg: layerTool?.angleDeg ?? 0,
+        fluteLengthMm: cardTool?.fluteLengthMm ?? 20,
+        maxCutDepthMm: cardTool?.maxCutDepthMm ?? 0,
+        angleDeg: cardTool?.angleDeg ?? 0,
         stepdownMm: stepdown,
-        stepoverPct: layerTool?.stepoverPct ?? 50,
+        stepoverPct,
         feedMmPerMin: feed,
         plungeMmPerMin: plunge,
-        spindleRpm: layerTool?.spindleRpm ?? 14000,
+        spindleRpm,
       },
     });
   }
 
   const safeZ = activeProfile?.safeZ ?? 10;
 
+  const targetProj = activeProject();
   try {
     const res = await postJSON('/api/cam/generate', {
       sourcePath: currentSourcePath,
@@ -2932,6 +3094,14 @@ async function generateVectorToolpath(): Promise<void> {
       },
       stock: getActiveStock(),
     });
+    if (targetProj && activeProjectId !== targetProj.id) {
+      targetProj.designGCode = res.gcode;
+      targetProj.designSim = res.simulation;
+      targetProj.designBoundsBadge = 'Toolpath Ready';
+      targetProj.dirty = true;
+      renderProjectTabs();
+      return;
+    }
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     applyDesignSimulation(res.simulation, 'Toolpath Ready');
     log(`Generated ${countLines(res.gcode)} lines of G-code (${operations.length} operation${operations.length === 1 ? '' : 's'})`);
@@ -2942,133 +3112,57 @@ async function generateVectorToolpath(): Promise<void> {
   }
 }
 
-interface RasterRoughPass {
-  toolId: string;
-  stepdownMm?: number;
-  skinMm: number;
-}
-
-function readRasterRoughPassesFromUI(): RasterRoughPass[] {
-  return Array.from(document.querySelectorAll<HTMLElement>('.raster-rough-row')).map((row) => ({
-    toolId: (row.querySelector('.raster-rough-tool') as HTMLSelectElement).value,
-    stepdownMm: Math.max(0.2, parseFloat((row.querySelector('.raster-rough-stepdown') as HTMLInputElement).value) || 3),
-    skinMm: Math.max(0, parseFloat((row.querySelector('.raster-rough-skin') as HTMLInputElement).value) || 0),
-  }));
-}
-
-function renderRasterRoughPasses(passes: RasterRoughPass[]): void {
-  const list = document.getElementById('raster-rough-list')!;
-  list.innerHTML = '';
-  const allOpts = loadedTools
-    .map((t) => `<option value="${escapeHTML(t.id)}">T${t.number}: ${escapeHTML(t.name)} (${t.diameterMm}mm)</option>`)
-    .join('');
-
-  for (const pass of passes) {
-    const toolDef = loadedTools.find((t) => t.id === pass.toolId) ?? loadedTools[0];
-    const stepdownVal = pass.stepdownMm && pass.stepdownMm > 0 ? pass.stepdownMm : (toolDef?.stepdownMm || 3);
-    const row = document.createElement('div');
-    row.className = 'raster-rough-row';
-    row.innerHTML = `
-      <select class="raster-rough-tool" title="Roughing bit">${allOpts}</select>
-      <input type="number" class="raster-rough-stepdown" step="0.5" min="0.5" value="${stepdownVal}" title="Roughing stepdown (mm)" placeholder="Step" />
-      <input type="number" class="raster-rough-skin" step="0.1" min="0" value="${pass.skinMm}" title="Stock to leave (mm)" placeholder="Skin" />
-      <div style="display:flex; gap:2px;">
-        <button type="button" class="btn btn-icon raster-rough-up" title="Move up">↑</button>
-        <button type="button" class="btn btn-icon raster-rough-down" title="Move down">↓</button>
-        <button type="button" class="btn btn-icon raster-rough-del" title="Remove">×</button>
-      </div>
-    `;
-    const sel = row.querySelector('.raster-rough-tool') as HTMLSelectElement;
-    const stepIn = row.querySelector('.raster-rough-stepdown') as HTMLInputElement;
-    if (pass.toolId && loadedTools.some((t) => t.id === pass.toolId)) {
-      sel.value = pass.toolId;
-    }
-    sel.addEventListener('change', () => {
-      const nextTool = loadedTools.find((t) => t.id === sel.value);
-      if (nextTool?.stepdownMm && nextTool.stepdownMm > 0) {
-        stepIn.value = String(nextTool.stepdownMm);
-      }
-    });
-    row.querySelector('.raster-rough-up')!.addEventListener('click', () => {
-      if (row.previousElementSibling) {
-        list.insertBefore(row, row.previousElementSibling);
-        markActiveProjectDirty();
-      }
-    });
-    row.querySelector('.raster-rough-down')!.addEventListener('click', () => {
-      if (row.nextElementSibling) {
-        list.insertBefore(row.nextElementSibling, row);
-        markActiveProjectDirty();
-      }
-    });
-    row.querySelector('.raster-rough-del')!.addEventListener('click', () => {
-      row.remove();
-      markActiveProjectDirty();
-    });
-    row.querySelectorAll('input, select').forEach((el) => {
-      el.addEventListener('change', () => markActiveProjectDirty());
-    });
-    list.appendChild(row);
-  }
-}
-
-document.getElementById('btn-raster-add-rough')?.addEventListener('click', () => {
-  const passes = readRasterRoughPassesFromUI();
-  const flatTool = loadedTools.find((t) => t.type === 'flat') ?? loadedTools[0];
-  if (!flatTool) return;
-  passes.push({
-    toolId: flatTool.id,
-    stepdownMm: Math.max(0.2, flatTool.stepdownMm || valNum('cam-stepdown', 3)),
-    skinMm: Math.max(0, valNum('raster-skin', 0.5)),
-  });
-  renderRasterRoughPasses(passes);
-  markActiveProjectDirty();
-});
-
 async function generateRasterToolpath(): Promise<void> {
   if (!rasterBase64) {
     log('Choose a PNG or JPEG height-map image first');
+    return;
+  }
+  const enabledCards = activeRasterCards.filter((c) => c.enabled);
+  if (enabledCards.length === 0) {
+    log('Enable at least one tool pass in Tool Operations');
     return;
   }
   const widthMm = parseFloat((document.getElementById('raster-width') as HTMLInputElement).value) || 100;
   const heightMm = parseFloat((document.getElementById('raster-height') as HTMLInputElement).value) || widthMm;
   const maxDepthMm = parseFloat((document.getElementById('raster-depth') as HTMLInputElement).value) || 6;
   const invert = (document.getElementById('raster-invert') as HTMLInputElement).checked;
-
-  const finishTool = loadedTools.find((t) => t.id === rasterToolSelect.value);
-  const safeZ = activeProfile?.safeZ ?? 10;
-  const finishDiam = finishTool?.diameterMm ?? 3.0;
-  const stepoverPct = Math.max(1, Math.min(100, valNum('raster-stepover-pct', finishTool?.stepoverPct ?? 15)));
-  const stepoverMm = Math.max(0.2, finishDiam * (stepoverPct / 100));
-  const feed = valNum('cam-feed', finishTool?.feedMmPerMin ?? 900);
-  const plunge = valNum('cam-plunge', finishTool?.plungeMmPerMin ?? 250);
-  const stepdown = Math.max(0.2, valNum('cam-stepdown', 3.0));
-  const restDiam = Math.max(0, valNum('cam-rest-diam', 0));
-  const skinAllowanceMm = Math.max(0, valNum('raster-skin', 0.5));
   const smoothRadius = Math.max(0, Math.round(valNum('raster-smooth', 1)));
 
-  const roughPassConfigs = readRasterRoughPassesFromUI();
-  const roughTools = roughPassConfigs
-    .map((rp) => {
-      const rt = loadedTools.find((t) => t.id === rp.toolId);
+  const finishCard = [...enabledCards].reverse().find((c) => c.role === 'finish') ?? enabledCards[enabledCards.length - 1];
+  const roughCards = enabledCards.filter((c) => c.id !== finishCard.id);
+
+  const finishTool = loadedTools.find((t) => t.id === finishCard.toolId) ?? loadedTools[0];
+  const safeZ = activeProfile?.safeZ ?? 10;
+  const finishDiam = finishTool?.diameterMm ?? 3.0;
+  const stepoverPct = Math.max(1, Math.min(100, finishCard.stepoverPct || 15));
+  const stepoverMm = Math.max(0.2, finishDiam * (stepoverPct / 100));
+  const feed = Math.max(10, finishCard.feedMmPerMin || 900);
+  const plunge = Math.max(10, finishCard.plungeMmPerMin || 250);
+  const stepdown = Math.max(0.2, finishCard.stepdownMm || 3.0);
+  const skinAllowanceMm = Math.max(0, finishCard.skinMm ?? 0);
+
+  const roughTools = roughCards
+    .map((rc) => {
+      const rt = loadedTools.find((t) => t.id === rc.toolId);
       if (!rt) return null;
-      const rStepover = Math.max(0.3, rt.diameterMm * (Math.max(10, rt.stepoverPct || 40) / 100));
+      const rStepover = Math.max(0.3, rt.diameterMm * (Math.max(10, rc.stepoverPct || rt.stepoverPct || 40) / 100));
       return {
         number: rt.number,
         name: rt.name,
         type: rt.type,
         diameterMm: rt.diameterMm,
         maxCutDepthMm: rt.maxCutDepthMm ?? 0,
-        stepdownMm: Math.max(0.2, rp.stepdownMm || rt.stepdownMm || stepdown),
+        stepdownMm: Math.max(0.2, rc.stepdownMm || rt.stepdownMm || stepdown),
         stepoverMm: rStepover,
-        feedMmPerMin: rt.feedMmPerMin || feed,
-        plungeMmPerMin: rt.plungeMmPerMin || plunge,
-        spindleRpm: rt.spindleRpm || 14000,
-        skinAllowanceMm: rp.skinMm,
+        feedMmPerMin: Math.max(10, rc.feedMmPerMin || rt.feedMmPerMin || feed),
+        plungeMmPerMin: Math.max(10, rc.plungeMmPerMin || rt.plungeMmPerMin || plunge),
+        spindleRpm: Math.max(1000, rc.spindleRpm || rt.spindleRpm || 14000),
+        skinAllowanceMm: Math.max(0, rc.skinMm ?? 0.5),
       };
     })
     .filter((x): x is NonNullable<typeof x> => x !== null);
 
+  const targetProj = activeProject();
   try {
     const res = await postJSON('/api/cam/raster', {
       sourcePath: currentSourcePath,
@@ -3090,16 +3184,6 @@ async function generateRasterToolpath(): Promise<void> {
         maxDepthMm,
         skinAllowanceMm,
         roughTools: roughTools.length > 0 ? roughTools : undefined,
-        roughTool: roughTools.length === 0 && restDiam > 0 ? {
-          number: 2,
-          type: 'flat',
-          diameterMm: restDiam,
-          stepdownMm: stepdown,
-          stepoverMm: Math.max(0.5, restDiam * 0.4),
-          feedMmPerMin: feed,
-          plungeMmPerMin: plunge,
-          spindleRpm: finishTool?.spindleRpm ?? 16000,
-        } : undefined,
         finishTool: {
           number: finishTool?.number ?? 1,
           name: finishTool?.name ?? `${finishDiam}mm`,
@@ -3110,10 +3194,18 @@ async function generateRasterToolpath(): Promise<void> {
           stepoverMm,
           feedMmPerMin: feed,
           plungeMmPerMin: plunge,
-          spindleRpm: finishTool?.spindleRpm ?? 16000,
+          spindleRpm: Math.max(1000, finishCard.spindleRpm || finishTool?.spindleRpm || 16000),
         },
       },
     });
+    if (targetProj && activeProjectId !== targetProj.id) {
+      targetProj.designGCode = res.gcode;
+      targetProj.designSim = res.simulation;
+      targetProj.designBoundsBadge = 'Relief Ready';
+      targetProj.dirty = true;
+      renderProjectTabs();
+      return;
+    }
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = res.gcode;
     applyDesignSimulation(res.simulation, 'Relief Ready');
     log(`Generated ${countLines(res.gcode)} lines of relief G-code`);
@@ -3787,23 +3879,9 @@ function syncStockInputsFromProject(p: ProjectWorkspace): void {
 }
 
 function captureParamsFromUI(): Record<string, any> {
-  const layerOps = readLayerOpsFromUI();
-  const checkedLayers = layerOps.filter((l) => l.enabled).map((l) => l.key);
   return {
-    camToolId: camToolSelect.value,
-    camOp: (document.getElementById('cam-op') as HTMLSelectElement).value,
-    camDepth: valNum('cam-depth', 3),
-    camFeed: valNum('cam-feed', 800),
-    camPlunge: valNum('cam-plunge', 200),
-    camStepdown: valNum('cam-stepdown', 3),
-    camTabCount: valNum('cam-tab-count', 0),
-    camTabWidth: valNum('cam-tab-width', 4),
-    camRamp: valNum('cam-ramp', 0),
-    camRestDiam: valNum('cam-rest-diam', 0),
-    camFillet: (document.getElementById('cam-fillet') as HTMLSelectElement).value,
-    camClimb: (document.getElementById('cam-climb') as HTMLInputElement).checked,
-    checkedLayers,
-    layerOps,
+    vectorCards: activeVectorCards.map((c) => ({ ...c, layers: [...c.layers] })),
+    rasterCards: activeRasterCards.map((c) => ({ ...c })),
     trScale: valNum('tr-scale', 1),
     trRot: valNum('tr-rot', 0),
     trTx: valNum('tr-tx', 0),
@@ -3811,14 +3889,10 @@ function captureParamsFromUI(): Record<string, any> {
     trMirrorX: (document.getElementById('tr-mirrorx') as HTMLInputElement).checked,
     trMirrorY: (document.getElementById('tr-mirrory') as HTMLInputElement).checked,
     trAlign: (document.getElementById('tr-align') as HTMLInputElement).checked,
-    rasterToolId: rasterToolSelect.value,
-    rasterRoughPasses: readRasterRoughPassesFromUI(),
     rasterWidth: valNum('raster-width', 100),
     rasterHeight: valNum('raster-height', 100),
     rasterDepth: valNum('raster-depth', 6),
     rasterInvert: (document.getElementById('raster-invert') as HTMLInputElement).checked,
-    rasterStepoverPct: valNum('raster-stepover-pct', 15),
-    rasterSkin: valNum('raster-skin', 0.5),
     rasterSmooth: valNum('raster-smooth', 1),
     meshStrategy: (document.getElementById('mesh-strategy') as HTMLSelectElement).value,
     meshCutterType: (document.getElementById('mesh-cutter-type') as HTMLSelectElement).value,
@@ -3831,28 +3905,131 @@ function captureParamsFromUI(): Record<string, any> {
   };
 }
 
-function restoreParamsToUI(params?: Record<string, any>): void {
-  if (!params || Object.keys(params).length === 0) return;
-  if (params.camToolId && loadedTools.some((t) => t.id === params.camToolId)) setVal('cam-tool-select', params.camToolId);
-  if (params.camOp) setVal('cam-op', params.camOp);
-  if (params.camDepth != null) setVal('cam-depth', params.camDepth);
-  if (params.camFeed != null) setVal('cam-feed', params.camFeed);
-  if (params.camPlunge != null) setVal('cam-plunge', params.camPlunge);
-  if (params.camStepdown != null) setVal('cam-stepdown', params.camStepdown);
-  if (params.camTabCount != null) setVal('cam-tab-count', params.camTabCount);
-  if (params.camTabWidth != null) setVal('cam-tab-width', params.camTabWidth);
-  if (params.camRamp != null) setVal('cam-ramp', params.camRamp);
-  if (params.camRestDiam != null) setVal('cam-rest-diam', params.camRestDiam);
-  if (params.camFillet != null) setVal('cam-fillet', params.camFillet);
-  (document.getElementById('cam-climb') as HTMLInputElement).checked = Boolean(params.camClimb);
-  if (Array.isArray(params.layerOps) && importedShapes.length > 0) {
-    renderLayerCheckboxes(importedShapes, params.layerOps);
-  } else if (Array.isArray(params.checkedLayers)) {
-    const allowed = new Set<string>(params.checkedLayers);
-    document.querySelectorAll<HTMLInputElement>('.cam-layer-chk').forEach((chk) => {
-      chk.checked = allowed.has(chk.value);
-    });
+function migrateLegacyVectorCards(params: Record<string, any>): VectorOpCard[] {
+  const defTool = loadedTools.find((t) => t.id === params.camToolId) ?? loadedTools[0];
+  const defOp = params.camOp || 'profile-outside';
+  const defDepth = Number(params.camDepth) || 3;
+  const defFeed = Number(params.camFeed) || defTool?.feedMmPerMin || 800;
+  const defPlunge = Number(params.camPlunge) || defTool?.plungeMmPerMin || 200;
+  const defStepdown = Math.max(0.1, Number(params.camStepdown) || defTool?.stepdownMm || 3);
+  const tabCount = Number(params.camTabCount) || 0;
+  const tabWidthMm = Number(params.camTabWidth) || 4;
+  const rampLengthMm = Number(params.camRamp) || 0;
+  const restRoughDiamMm = Number(params.camRestDiam) || 0;
+  const fillet = params.camFillet || '';
+  const climb = Boolean(params.camClimb);
+
+  if (Array.isArray(params.layerOps) && params.layerOps.length > 0) {
+    const out: VectorOpCard[] = [];
+    for (const lo of params.layerOps) {
+      if (!lo.enabled) continue;
+      const useOverride = Boolean(lo.toolId);
+      const t = (useOverride ? loadedTools.find((x) => x.id === lo.toolId) : undefined) ?? defTool;
+      const op = lo.op || defOp;
+      const depth = parseFloat(lo.depth) > 0 ? parseFloat(lo.depth) : defDepth;
+      const prev = out[out.length - 1];
+      if (prev && prev.toolId === (t?.id ?? '') && prev.op === op && prev.depthMm === depth) {
+        prev.layers.push(lo.key);
+        continue;
+      }
+      const card = makeDefaultVectorCard(t, [lo.key]);
+      card.op = op;
+      card.depthMm = depth;
+      if (!useOverride) {
+        card.feedMmPerMin = defFeed;
+        card.plungeMmPerMin = defPlunge;
+        card.stepdownMm = defStepdown;
+      }
+      card.tabCount = tabCount;
+      card.tabWidthMm = tabWidthMm;
+      card.rampLengthMm = rampLengthMm;
+      card.restRoughDiamMm = restRoughDiamMm;
+      card.fillet = fillet;
+      card.climb = climb;
+      out.push(card);
+    }
+    if (out.length > 0) return out;
   }
+
+  const allGroups = getLayerGroupsFromShapes(importedShapes);
+  const layers = Array.isArray(params.checkedLayers)
+    ? params.checkedLayers
+    : allGroups.filter((g) => !g.white).map((g) => g.key);
+  const card = makeDefaultVectorCard(defTool, layers);
+  card.op = defOp;
+  card.depthMm = defDepth;
+  card.feedMmPerMin = defFeed;
+  card.plungeMmPerMin = defPlunge;
+  card.stepdownMm = defStepdown;
+  card.tabCount = tabCount;
+  card.tabWidthMm = tabWidthMm;
+  card.rampLengthMm = rampLengthMm;
+  card.restRoughDiamMm = restRoughDiamMm;
+  card.fillet = fillet;
+  card.climb = climb;
+  return [card];
+}
+
+function migrateLegacyRasterCards(params: Record<string, any>): RasterPassCard[] {
+  const out: RasterPassCard[] = [];
+  const defFeed = Number(params.camFeed) || 900;
+  const defPlunge = Number(params.camPlunge) || 250;
+  const defStepdown = Math.max(0.2, Number(params.camStepdown) || 3);
+  const defSkin = params.rasterSkin != null ? Number(params.rasterSkin) : 0.5;
+  if (Array.isArray(params.rasterRoughPasses)) {
+    for (const rp of params.rasterRoughPasses) {
+      const rt = loadedTools.find((t) => t.id === rp.toolId) ?? loadedTools[0];
+      const card = makeDefaultRasterCard('rough', rt);
+      if (rp.stepdownMm > 0) card.stepdownMm = rp.stepdownMm;
+      if (rp.skinMm != null) card.skinMm = rp.skinMm;
+      out.push(card);
+    }
+  }
+  const ft = loadedTools.find((t) => t.id === params.rasterToolId) ?? loadedTools.find((t) => t.type === 'ball') ?? loadedTools[0];
+  const fCard = makeDefaultRasterCard('finish', ft);
+  fCard.feedMmPerMin = defFeed;
+  fCard.plungeMmPerMin = defPlunge;
+  fCard.stepdownMm = defStepdown;
+  if (params.rasterStepoverPct != null) fCard.stepoverPct = Number(params.rasterStepoverPct);
+  fCard.skinMm = defSkin;
+  out.push(fCard);
+  return out;
+}
+
+function resetParamInputsToDefaults(): void {
+  resetTransformInputs();
+  setVal('raster-width', 100);
+  setVal('raster-height', 100);
+  setVal('raster-depth', 6);
+  (document.getElementById('raster-invert') as HTMLInputElement).checked = false;
+  setVal('raster-smooth', 1);
+  setVal('mesh-strategy', 'dropcutter');
+  setVal('mesh-cutter-type', 'spherical');
+  setVal('mesh-radius', 3);
+  setVal('mesh-corner-r', 1);
+  setVal('mesh-stepover', 2);
+  setVal('mesh-stepdown', 2);
+  setVal('mesh-feed', 1200);
+  setVal('mesh-rpm', 14000);
+}
+
+function restoreParamsToUI(params?: Record<string, any>): void {
+  resetParamInputsToDefaults();
+  if (!params || Object.keys(params).length === 0) {
+    syncCamCardsUI();
+    return;
+  }
+  if (Array.isArray(params.vectorCards)) {
+    activeVectorCards = params.vectorCards.map((c: VectorOpCard) => ({ ...c, layers: [...(c.layers || [])] }));
+  } else if (params.camOp || params.camToolId || Array.isArray(params.layerOps)) {
+    activeVectorCards = migrateLegacyVectorCards(params);
+  }
+  if (Array.isArray(params.rasterCards)) {
+    activeRasterCards = params.rasterCards.map((c: RasterPassCard) => ({ ...c }));
+  } else if (params.rasterToolId || Array.isArray(params.rasterRoughPasses)) {
+    activeRasterCards = migrateLegacyRasterCards(params);
+  }
+  expandedCamCardId = '';
   if (params.trScale != null) setVal('tr-scale', params.trScale);
   if (params.trRot != null) setVal('tr-rot', params.trRot);
   if (params.trTx != null) setVal('tr-tx', params.trTx);
@@ -3860,14 +4037,10 @@ function restoreParamsToUI(params?: Record<string, any>): void {
   (document.getElementById('tr-mirrorx') as HTMLInputElement).checked = Boolean(params.trMirrorX);
   (document.getElementById('tr-mirrory') as HTMLInputElement).checked = Boolean(params.trMirrorY);
   (document.getElementById('tr-align') as HTMLInputElement).checked = Boolean(params.trAlign);
-  if (params.rasterToolId && loadedTools.some((t) => t.id === params.rasterToolId)) setVal('raster-tool-select', params.rasterToolId);
-  renderRasterRoughPasses(Array.isArray(params.rasterRoughPasses) ? params.rasterRoughPasses : []);
   if (params.rasterWidth != null) setVal('raster-width', params.rasterWidth);
   if (params.rasterHeight != null) setVal('raster-height', params.rasterHeight);
   if (params.rasterDepth != null) setVal('raster-depth', params.rasterDepth);
   (document.getElementById('raster-invert') as HTMLInputElement).checked = Boolean(params.rasterInvert);
-  if (params.rasterStepoverPct != null) setVal('raster-stepover-pct', params.rasterStepoverPct);
-  if (params.rasterSkin != null) setVal('raster-skin', params.rasterSkin);
   if (params.rasterSmooth != null) setVal('raster-smooth', params.rasterSmooth);
   if (params.meshStrategy) setVal('mesh-strategy', params.meshStrategy);
   if (params.meshCutterType) setVal('mesh-cutter-type', params.meshCutterType);
@@ -3877,6 +4050,7 @@ function restoreParamsToUI(params?: Record<string, any>): void {
   if (params.meshStepdown != null) setVal('mesh-stepdown', params.meshStepdown);
   if (params.meshFeed != null) setVal('mesh-feed', params.meshFeed);
   if (params.meshRpm != null) setVal('mesh-rpm', params.meshRpm);
+  syncCamCardsUI();
 }
 
 function saveActiveProjectFromUI(): void {
@@ -3925,9 +4099,9 @@ function renderProjectTabs(): void {
     tab.title = p.filePath ? p.filePath : 'Unsaved project (no file yet)';
     const label = document.createElement('span');
     label.textContent = `${p.name}${p.dirty ? '*' : ''}`;
-    label.addEventListener('dblclick', (ev) => {
+    label.addEventListener('dblclick', async (ev) => {
       ev.stopPropagation();
-      const nextName = window.prompt('Rename project:', p.name);
+      const nextName = await showPrompt('Rename Project', p.name, 'Rename');
       if (nextName && nextName.trim()) {
         p.name = nextName.trim();
         p.dirty = true;
@@ -3966,10 +4140,12 @@ function activateProject(id: string, skipSave = false): void {
   importedShapes = p.shapes || [];
   originalShapes = p.originalShapes || p.shapes || [];
   rasterBase64 = p.rasterBase64 || '';
+  designInUse = p.sourceKind !== 'none';
+  simInUse = Boolean(p.simGCode && p.simGCode.trim());
+  activeVectorCards = [];
+  activeRasterCards = [];
+  expandedCamCardId = '';
   setDesignFileKind(p.sourceKind);
-  if (p.sourceKind === 'vector') {
-    renderLayerCheckboxes(importedShapes);
-  }
   restoreParamsToUI(p.params);
   (document.getElementById('design-gcode') as HTMLTextAreaElement).value = p.designGCode || '';
   (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = p.simGCode || '';
@@ -4070,7 +4246,7 @@ if (designPanelEl) {
   designPanelEl.addEventListener('input', onDesignEdit);
   designPanelEl.addEventListener('change', onDesignEdit);
 }
-const designParamsEl = document.getElementById('cam-vector-params');
+const designParamsEl = document.getElementById('cam-cards-section');
 if (designParamsEl) {
   designParamsEl.addEventListener('input', markActiveProjectDirty);
   designParamsEl.addEventListener('change', markActiveProjectDirty);
@@ -4116,7 +4292,11 @@ async function discardActiveProjectChanges(): Promise<void> {
   const msg = p.filePath
     ? `Discard all unsaved changes to "${p.name}" and reload from disk?`
     : `Discard all unsaved changes to "${p.name}" and reset to blank?`;
-  if (!window.confirm(msg)) return;
+  if (!(await showConfirm(msg, {
+    title: 'Discard Changes',
+    okText: 'Discard',
+    danger: true,
+  }))) return;
 
   const idx = projects.findIndex((x) => x.id === p.id);
   if (idx < 0) return;
@@ -4313,12 +4493,22 @@ async function applyOpenedProjectToTab(opened: ProjectWorkspace): Promise<void> 
     await loadDesignPayload(opened.sourcePath || opened.sourceName, opened.sourceName, opened.sourceContent, opened.rasterBase64);
     restoreParamsToUI(opened.params);
   } else {
+    currentSourcePath = '';
+    document.getElementById('design-file-label')!.textContent = 'No file selected';
+    importedShapes = [];
+    originalShapes = [];
+    rasterBase64 = '';
+    designInUse = false;
+    activeVectorCards = [];
+    activeRasterCards = [];
+    expandedCamCardId = '';
     setDesignFileKind(opened.sourceKind);
     restoreParamsToUI(opened.params);
   }
   if (opened.designGCode) {
     (document.getElementById('design-gcode') as HTMLTextAreaElement).value = opened.designGCode;
     (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = opened.simGCode || opened.designGCode;
+    simInUse = true;
     try {
       const tool = getActiveSimTool();
       const parsed = await postJSON('/api/gcode/parse', {
@@ -4338,8 +4528,18 @@ async function applyOpenedProjectToTab(opened: ProjectWorkspace): Promise<void> 
       // Ignore preview parse errors on open
     }
   } else {
+    (document.getElementById('design-gcode') as HTMLTextAreaElement).value = '';
+    (document.getElementById('sim-gcode') as HTMLTextAreaElement).value = '';
+    simInUse = false;
     designViewport.clear();
     simViewport.clear();
+    renderToolFilterCheckboxes('design-tool-filters', designViewport);
+    renderToolFilterCheckboxes('sim-tool-filters', simViewport);
+    document.getElementById('design-summary')!.textContent = 'Ready';
+    document.getElementById('design-bounds-badge')!.textContent = 'No toolpath';
+    document.getElementById('sim-summary')!.textContent = 'Ready';
+    document.getElementById('sim-bounds-badge')!.textContent = 'No G-code loaded';
+    document.getElementById('sim-preflight')!.textContent = 'Run Parse & Simulate to inspect bounds and gouge checks.';
   }
   setMode(opened.viewMode || 'design');
   updateControlStates();
