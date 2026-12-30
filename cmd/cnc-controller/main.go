@@ -4,6 +4,7 @@ import (
 	"context"
 	"flag"
 	"fmt"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
@@ -235,9 +236,12 @@ func main() {
 		}
 	}()
 
+	appIcon, _ := fs.ReadFile(assets, "appicon.png")
+
 	app = application.New(application.Options{
 		Name:        "CNC Controller",
 		Description: fmt.Sprintf("All-in-one CNC CAM, 3D Simulator, and GRBL/grblHAL Controller (%s)", ver),
+		Icon:        appIcon,
 	})
 
 	curSettings := settingsStore.Get()

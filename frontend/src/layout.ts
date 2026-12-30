@@ -2,6 +2,7 @@ export function renderAppShell(app: HTMLElement): void {
   app.innerHTML = `
     <div class="topbar">
       <div style="display:flex; align-items:center; gap:10px;">
+        <img src="/appicon.png" alt="CNC Controller" width="22" height="22" style="display:block; flex-shrink:0;" />
         <div class="file-menu-wrap">
           <button id="btn-file-menu" class="btn btn-icon">File ▾</button>
           <div id="file-menu-dropdown" class="file-dropdown">

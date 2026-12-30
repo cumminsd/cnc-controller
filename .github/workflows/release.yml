@@ -69,6 +69,8 @@ jobs:
           mkdir -p dist
           LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER}"
           go build -ldflags "$LDFLAGS" -o "dist/cnc-controller-linux-${ARCH}" ./cmd/cnc-controller
+          ./build/linux/package-deb.sh "$VER" "$ARCH" "dist/cnc-controller-linux-${ARCH}" dist
+          ./build/linux/package-appimage.sh "$VER" "$ARCH" "dist/cnc-controller-linux-${ARCH}" dist
 
       - uses: actions/upload-artifact@v4
         with:
@@ -95,9 +97,56 @@ jobs:
           VER: ${{ needs.validate.outputs.version }}
         run: |
           (cd frontend && npm ci && npm run build)
-          mkdir -p dist
+          go install github.com/akavel/rsrc@latest
+          "$(go env GOPATH)/bin/rsrc" -ico build/windows/icon.ico -o cmd/cnc-controller/rsrc_windows_amd64.syso
+          mkdir -p bin dist
           LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER} -H windowsgui"
-          CGO_ENABLED=1 go build -ldflags "$LDFLAGS" -o dist/cnc-controller-windows-amd64.exe ./cmd/cnc-controller
+          CGO_ENABLED=1 go build -ldflags "$LDFLAGS" -o bin/cnc-controller.exe ./cmd/cnc-controller
+          cp bin/cnc-controller.exe dist/cnc-controller-windows-amd64.exe
+
+      - name: Sign Windows binaries (Azure Trusted Signing)
+        if: ${{ vars.AZURE_SIGNING_ENDPOINT != '' }}
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
+          files-folder: .
+          files-folder-filter: bin/cnc-controller.exe,dist/cnc-controller-windows-amd64.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Build Windows NSIS installer
+        shell: bash
+        env:
+          VER: ${{ needs.validate.outputs.version }}
+        run: |
+          choco install nsis -y --no-progress || true
+          MAKENSIS="makensis"
+          if ! command -v makensis >/dev/null 2>&1; then
+            MAKENSIS="/c/Program Files (x86)/NSIS/makensis.exe"
+          fi
+          "$MAKENSIS" "-DAPP_VERSION=${VER}" build/windows/installer.nsi
+
+      - name: Sign Windows NSIS installer (Azure Trusted Signing)
+        if: ${{ vars.AZURE_SIGNING_ENDPOINT != '' }}
+        uses: azure/trusted-signing-action@v0.5.0
+        with:
+          azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
+          files-folder: dist
+          files-folder-filter: cnc-controller-setup-*.exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
 
       - uses: actions/upload-artifact@v4
         with:
@@ -105,8 +154,6 @@ jobs:
           path: dist/*
 
   build-macos:
-    # Disabled for now: no macOS test machine and slow runner startup.
-    if: false
     needs: validate
     runs-on: macos-latest
     steps:
@@ -120,14 +167,34 @@ jobs:
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
-      - name: Build frontend and macOS arm64 binary
+      - name: Build frontend, macOS .app bundle, and .dmg
         env:
           VER: ${{ needs.validate.outputs.version }}
         run: |
           (cd frontend && npm ci && npm run build)
-          mkdir -p dist
+          mkdir -p dist dmg_stage
           LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER}"
-          GOOS=darwin GOARCH=arm64 go build -ldflags "$LDFLAGS" -o dist/cnc-controller-darwin-arm64 ./cmd/cnc-controller
+          GOOS=darwin GOARCH=arm64 CGO_ENABLED=1 go build -ldflags "$LDFLAGS" -o dist/cnc-controller-darwin-arm64 ./cmd/cnc-controller
+
+          APP="dmg_stage/CNC Controller.app"
+          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+          cp dist/cnc-controller-darwin-arm64 "${APP}/Contents/MacOS/cnc-controller"
+          chmod +x "${APP}/Contents/MacOS/cnc-controller"
+          sed "s|<string>0.1.0</string>|<string>${VER}</string>|g" build/darwin/Info.plist > "${APP}/Contents/Info.plist"
+
+          ICONSET="$(mktemp -d)/AppIcon.iconset"
+          mkdir -p "$ICONSET"
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" build/appicon.png --out "${ICONSET}/icon_${sz}x${sz}.png" >/dev/null
+          done
+          cp "${ICONSET}/icon_32x32.png" "${ICONSET}/icon_16x16@2x.png"
+          cp "${ICONSET}/icon_256x256.png" "${ICONSET}/icon_128x128@2x.png"
+          cp "${ICONSET}/icon_512x512.png" "${ICONSET}/icon_256x256@2x.png"
+          iconutil -c icns "$ICONSET" -o "${APP}/Contents/Resources/AppIcon.icns"
+
+          codesign --force --deep --sign - "$APP"
+          ln -s /Applications dmg_stage/Applications
+          hdiutil create -volname "CNC Controller" -srcfolder dmg_stage -ov -format UDZO "dist/cnc-controller-${VER}-darwin-arm64.dmg"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -135,7 +202,7 @@ jobs:
           path: dist/*
 
   publish:
-    needs: [validate, build-linux, build-windows]
+    needs: [validate, build-linux, build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
