@@ -102,9 +102,8 @@ jobs:
           mkdir -p bin dist
           LDFLAGS="-X github.com/cumminsd/cnc-controller/internal/version.BuildVersion=${VER} -H windowsgui"
           CGO_ENABLED=1 go build -ldflags "$LDFLAGS" -o bin/cnc-controller.exe ./cmd/cnc-controller
-          cp bin/cnc-controller.exe dist/cnc-controller-windows-amd64.exe
 
-      - name: Sign Windows binaries (Azure Trusted Signing)
+      - name: Sign Windows executable (Azure Trusted Signing)
         if: ${{ vars.AZURE_SIGNING_ENDPOINT != '' }}
         uses: azure/trusted-signing-action@v0.5.0
         with:
@@ -114,17 +113,18 @@ jobs:
           endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
           trusted-signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
           certificate-profile-name: ${{ vars.AZURE_CERT_PROFILE }}
-          files-folder: .
-          files-folder-filter: bin/cnc-controller.exe,dist/cnc-controller-windows-amd64.exe
+          files-folder: bin
+          files-folder-filter: cnc-controller.exe
           file-digest: SHA256
           timestamp-rfc3161: http://timestamp.acs.microsoft.com
           timestamp-digest: SHA256
 
-      - name: Build Windows NSIS installer
+      - name: Copy signed portable exe and build Windows NSIS installer
         shell: bash
         env:
           VER: ${{ needs.validate.outputs.version }}
         run: |
+          cp bin/cnc-controller.exe dist/cnc-controller-windows-amd64.exe
           choco install nsis -y --no-progress || true
           MAKENSIS="makensis"
           if ! command -v makensis >/dev/null 2>&1; then
