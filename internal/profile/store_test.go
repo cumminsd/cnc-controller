@@ -33,6 +33,7 @@ func TestFileStoreCRUDAndValidation(t *testing.T) {
 		SafeZ:               15,
 		MaxFeedMMMin:        2500,
 		ProbePlateThickness: 12.7,
+		ZeroMethod:          "feeler-gauge",
 		Limits: machine.Limits{
 			Enabled: true,
 			Min:     machine.Axes{X: 0, Y: 0, Z: -95},
@@ -54,7 +55,7 @@ func TestFileStoreCRUDAndValidation(t *testing.T) {
 	}
 	found := false
 	for _, p := range list {
-		if p.ID == "shapeoko-wood" && p.SafeZ == 15 {
+		if p.ID == "shapeoko-wood" && p.SafeZ == 15 && p.ZeroMethod == "feeler-gauge" {
 			found = true
 		}
 	}

@@ -287,3 +287,40 @@ func TestProbeCornerFailureAndCompleteToolChangeReZero(t *testing.T) {
 		t.Fatalf("StreamLines after CompleteToolChangeReZero error = %v", err)
 	}
 }
+
+func TestCompleteToolChangeManual(t *testing.T) {
+	ft := newFakeGrbl()
+	defer ft.Close()
+	ctrl := controller.New(ft)
+	_ = ctrl.AcquireLock("s1")
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ctrl.Start(ctx)
+
+	m6Ch := make(chan struct{}, 1)
+	ctrl.OnEvent(func(ev controller.Event) {
+		if ev.Type == controller.EventToolChange {
+			select {
+			case m6Ch <- struct{}{}:
+			default:
+			}
+		}
+	})
+	streamErr := make(chan error, 1)
+	go func() {
+		streamErr <- ctrl.StreamLines(ctx, "s1", []string{"G0 X10 Y10", "T2 M6", "G1 X20 Y20 F500"})
+	}()
+	select {
+	case <-m6Ch:
+	case <-time.After(1 * time.Second):
+		t.Fatal("timed out waiting for M6 tool change")
+	}
+
+	if err := ctrl.CompleteToolChangeManual(ctx, "s1", 1.0, 15, machine.Axes{X: 40, Y: 50}, 14000); err != nil {
+		t.Fatalf("CompleteToolChangeManual error = %v", err)
+	}
+	if err := <-streamErr; err != nil {
+		t.Fatalf("StreamLines after CompleteToolChangeManual error = %v", err)
+	}
+	_ = ft
+}

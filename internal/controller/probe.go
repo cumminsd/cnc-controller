@@ -106,6 +106,43 @@ func (c *Controller) CompleteToolChangeReZero(
 	return c.ResumeToolChange(sessionID)
 }
 
+// CompleteToolChangeManual updates the active work Z coordinate (e.g. from a feeler gauge
+// or tool-length offset calculation), retracts Z to safeZ, returns to savedXY, restores
+// spindle RPM if > 0, and resumes the paused M6 stream.
+func (c *Controller) CompleteToolChangeManual(
+	ctx context.Context,
+	sessionID string,
+	newWorkZ float64,
+	safeZ float64,
+	savedXY machine.Axes,
+	spindleRPM float64,
+) error {
+	if err := c.lock.Require(sessionID); err != nil {
+		return err
+	}
+	if safeZ <= 0 {
+		return fmt.Errorf("safeZ must be positive")
+	}
+	c.mu.Lock()
+	waiting := c.waitingM6
+	c.mu.Unlock()
+	if !waiting {
+		return fmt.Errorf("controller is not waiting for a tool change")
+	}
+	lines := []string{
+		fmt.Sprintf("G10 L20 P0 Z%.3f", newWorkZ),
+		fmt.Sprintf("G90 G0 Z%.3f", safeZ),
+		fmt.Sprintf("G90 G0 X%.3f Y%.3f", savedXY.X, savedXY.Y),
+	}
+	if spindleRPM > 0 {
+		lines = append(lines, fmt.Sprintf("M3 S%.0f", spindleRPM))
+	}
+	if err := c.StreamLines(ctx, sessionID, lines); err != nil {
+		return err
+	}
+	return c.ResumeToolChange(sessionID)
+}
+
 // CornerID identifies which corner of the stock/touch plate is being probed.
 type CornerID string
 

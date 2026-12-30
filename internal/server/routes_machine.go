@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -383,8 +384,12 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 		status := "completed"
 		if err != nil {
 			status = "aborted"
-			s.logger.Warn("streaming job aborted", "fileName", fname, "durationSec", dur, "err", err)
-			s.broadcastEvent(controller.Event{Type: controller.EventError, Message: err.Error()})
+			if errors.Is(err, context.Canceled) {
+				s.logger.Info("streaming job stopped", "fileName", fname, "durationSec", dur)
+			} else {
+				s.logger.Warn("streaming job aborted", "fileName", fname, "durationSec", dur, "err", err)
+				s.broadcastEvent(controller.Event{Type: controller.EventError, Message: err.Error()})
+			}
 		} else {
 			s.logger.Info("streaming job completed", "fileName", fname, "lines", len(req.Lines), "durationSec", dur)
 		}
@@ -656,6 +661,33 @@ func (s *Server) handleReZeroToolChange(w http.ResponseWriter, r *http.Request) 
 	ctx, cancel := context.WithTimeout(r.Context(), 45*time.Second)
 	defer cancel()
 	if err := ctrl.CompleteToolChangeReZero(ctx, req.SessionID, req.Config, req.SafeZ, req.SavedXY, req.SpindleRPM); err != nil {
+		writeErr(w, http.StatusConflict, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"resumed": true})
+}
+
+func (s *Server) handleManualToolChange(w http.ResponseWriter, r *http.Request) {
+	ctrl := s.requireController(w)
+	if ctrl == nil {
+		return
+	}
+	var req struct {
+		SessionID  string       `json:"sessionId"`
+		NewWorkZ   float64      `json:"newWorkZ"`
+		SafeZ      float64      `json:"safeZ"`
+		SavedXY    machine.Axes `json:"savedXY"`
+		SpindleRPM float64      `json:"spindleRpm"`
+	}
+	if !decodeJSON(w, r, &req) {
+		return
+	}
+	if req.SafeZ <= 0 {
+		req.SafeZ = 15
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	if err := ctrl.CompleteToolChangeManual(ctx, req.SessionID, req.NewWorkZ, req.SafeZ, req.SavedXY, req.SpindleRPM); err != nil {
 		writeErr(w, http.StatusConflict, err.Error())
 		return
 	}

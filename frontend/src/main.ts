@@ -313,6 +313,7 @@ function updateControlStates(): void {
   setDisabled('btn-stop', !connected);
   setDisabled('btn-poll', !connected);
   setDisabled('btn-go-xy-zero', !connected || running || held);
+  setDisabled('btn-jog-xy0', !connected || running || held);
   setDisabled('btn-probe-z', !connected || running || held);
   setDisabled('btn-sd-list', !connected || running || held);
   document.querySelectorAll<HTMLButtonElement>('[data-jog-a]').forEach((btn) => {
@@ -337,6 +338,8 @@ function updateControlStates(): void {
   });
   setDisabled('wcs-select', !connected || running || held);
   setDisabled('btn-zero-all', !connected || running || held);
+  setDisabled('btn-zero-z-gauge', !connected || running || held);
+  setDisabled('btn-set-ref-spot', !connected || running || held);
   document.querySelectorAll<HTMLButtonElement>('[data-zero-axis]').forEach((btn) => {
     btn.disabled = !connected || running || held;
   });
@@ -807,7 +810,10 @@ document.getElementById('btn-disconnect')!.addEventListener('click', async () =>
 });
 
 document.getElementById('btn-go-xy-zero')!.addEventListener('click', () =>
-  postJSON('/api/machine/go-xy-zero', { sessionId, safeZ: 15 }).catch((e) => log(e.message))
+  postJSON('/api/machine/go-xy-zero', { sessionId, safeZ: activeProfile?.safeZ ?? 15 }).catch((e) => log(e.message))
+);
+document.getElementById('btn-jog-xy0')!.addEventListener('click', () =>
+  postJSON('/api/machine/go-xy-zero', { sessionId, safeZ: activeProfile?.safeZ ?? 15 }).catch((e) => log(e.message))
 );
 
 const probeModal = document.getElementById('probe-modal')!;
@@ -1322,6 +1328,87 @@ document.querySelectorAll<HTMLButtonElement>('[data-step]').forEach((btn) => {
 let lastWPos = { x: 0, y: 0, z: 0, a: 0 };
 let lastMPos = { x: 0, y: 0, z: 0, a: 0 };
 let m6SavedXY = { x: 0, y: 0, z: 0 };
+let m6JogStep = 1;
+let refStockMPosZ: number | null = null;
+interface ToolRefSpot {
+  mposX: number;
+  mposY: number;
+  mposZ: number;
+  gaugeMm: number;
+}
+let savedRefSpot: ToolRefSpot | null = null;
+try {
+  const rawSpot = localStorage.getItem('cnc_tool_ref_spot');
+  if (rawSpot) savedRefSpot = JSON.parse(rawSpot);
+  const rawGauge = localStorage.getItem('cnc_feeler_gauge_mm');
+  if (rawGauge) {
+    setVal('zero-gauge-mm', rawGauge);
+    setVal('m6-gauge', rawGauge);
+  }
+} catch {
+  // Ignore storage errors
+}
+
+let m6Method: 'gauge' | 'ref' | 'probe' = 'gauge';
+function setM6Method(method: 'gauge' | 'ref' | 'probe'): void {
+  m6Method = method;
+  document.querySelectorAll<HTMLButtonElement>('.m6-method-tab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.m6Method === method);
+  });
+  document.getElementById('m6-gauge-wrap')!.style.display = method === 'gauge' ? 'flex' : 'none';
+  document.getElementById('m6-plate-wrap')!.style.display = method === 'probe' ? 'flex' : 'none';
+  document.getElementById('btn-m6-gauge')!.style.display = method === 'gauge' ? 'inline-flex' : 'none';
+  document.getElementById('btn-m6-goto-ref')!.style.display = method === 'ref' ? 'inline-flex' : 'none';
+  document.getElementById('btn-m6-ref-offset')!.style.display = method === 'ref' ? 'inline-flex' : 'none';
+  document.getElementById('btn-m6-rezero')!.style.display = method === 'probe' ? 'inline-flex' : 'none';
+  document.getElementById('m6-method-hint')!.textContent =
+    method === 'gauge'
+      ? '1. Lift Z & swap bit. 2. Jog bit down onto your feeler gauge on an uncut part of the stock. 3. Click Set Z = Gauge & Resume.'
+      : method === 'ref'
+        ? '1. Lift Z & swap bit. 2. Click Go to Ref Spot, then jog bit down onto your feeler gauge at that spot. 3. Click Apply Offset & Resume.'
+        : '1. Lift Z & swap bit. 2. Place your touch plate on the stock under the bit. 3. Click Probe Z & Resume.';
+  updateM6LiveReadout();
+}
+
+document.querySelectorAll<HTMLButtonElement>('.m6-method-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const m = btn.dataset.m6Method;
+    setM6Method(m === 'ref' ? 'ref' : m === 'probe' ? 'probe' : 'gauge');
+  });
+});
+
+function updateRefSpotUI(): void {
+  const statusEl = document.getElementById('ref-spot-status');
+  if (statusEl) {
+    statusEl.textContent = savedRefSpot
+      ? `Ref MPos (${savedRefSpot.mposX.toFixed(1)}, ${savedRefSpot.mposY.toFixed(1)}, Z:${savedRefSpot.mposZ.toFixed(2)})`
+      : 'No ref spot';
+  }
+  const hasSpot = savedRefSpot !== null;
+  setDisabled('btn-m6-goto-ref', !hasSpot);
+  setDisabled('btn-m6-ref-offset', !hasSpot);
+  const refTab = document.querySelector<HTMLButtonElement>('.m6-method-tab[data-m6-method="ref"]');
+  if (refTab) refTab.disabled = !hasSpot;
+  if (!hasSpot && m6Method === 'ref') setM6Method('gauge');
+}
+updateRefSpotUI();
+
+function updateM6LiveReadout(): void {
+  if (!m6Modal.classList.contains('open')) return;
+  document.getElementById('m6-wpos-z')!.textContent = lastWPos.z.toFixed(3);
+  document.getElementById('m6-mpos-z')!.textContent = lastMPos.z.toFixed(3);
+  const deltaEl = document.getElementById('m6-delta-z')!;
+  const gauge = Math.max(0, valNum('m6-gauge', 1.0));
+  if (m6Method === 'ref' && savedRefSpot !== null) {
+    const dz = lastMPos.z - savedRefSpot.mposZ;
+    deltaEl.textContent = `${dz >= 0 ? '+' : ''}${dz.toFixed(3)} mm (vs Ref)`;
+  } else if (refStockMPosZ !== null) {
+    const dz = (lastMPos.z - gauge) - refStockMPosZ;
+    deltaEl.textContent = `${dz >= 0 ? '+' : ''}${dz.toFixed(3)} mm (vs Stock)`;
+  } else {
+    deltaEl.textContent = '—';
+  }
+}
 
 // Camera view presets across all 3 viewports
 document.querySelectorAll<HTMLButtonElement>('[data-cam-vp]').forEach((btn) => {
@@ -1349,7 +1436,10 @@ document.getElementById('wcs-select')!.addEventListener('change', (ev) => {
 
 document.getElementById('btn-zero-all')!.addEventListener('click', () => {
   sendMDI('G10 L20 P0 X0 Y0 Z0')
-    .then(() => log('Zeroed X, Y, Z work coordinates'))
+    .then(() => {
+      refStockMPosZ = lastMPos.z;
+      log(`Zeroed X, Y, Z work coordinates (Ref Stock Z0 MPos=${lastMPos.z.toFixed(3)})`);
+    })
     .catch((e) => log(`Zero error: ${e.message}`));
 });
 
@@ -1357,9 +1447,48 @@ document.querySelectorAll<HTMLButtonElement>('[data-zero-axis]').forEach((btn) =
   btn.addEventListener('click', () => {
     const axis = btn.dataset.zeroAxis!;
     sendMDI(`G10 L20 P0 ${axis}0`)
-      .then(() => log(`Zeroed ${axis}`))
+      .then(() => {
+        if (axis === 'Z') refStockMPosZ = lastMPos.z;
+        log(`Zeroed ${axis}`);
+      })
       .catch((e) => log(`Zero ${axis} error: ${e.message}`));
   });
+});
+
+document.getElementById('zero-gauge-mm')!.addEventListener('change', () => {
+  const g = Math.max(0, valNum('zero-gauge-mm', 1.0));
+  setVal('m6-gauge', g);
+  try { localStorage.setItem('cnc_feeler_gauge_mm', String(g)); } catch {}
+});
+
+document.getElementById('m6-gauge')!.addEventListener('change', () => {
+  const g = Math.max(0, valNum('m6-gauge', 1.0));
+  setVal('zero-gauge-mm', g);
+  try { localStorage.setItem('cnc_feeler_gauge_mm', String(g)); } catch {}
+  updateM6LiveReadout();
+});
+
+document.getElementById('btn-zero-z-gauge')!.addEventListener('click', () => {
+  const gauge = Math.max(0, valNum('zero-gauge-mm', 1.0));
+  sendMDI(`G10 L20 P0 Z${gauge.toFixed(3)}`)
+    .then(() => {
+      refStockMPosZ = lastMPos.z - gauge;
+      log(`Set Z = ${gauge.toFixed(3)}mm (feeler gauge). Stock Z0 MPos=${refStockMPosZ.toFixed(3)}`);
+    })
+    .catch((e) => log(`Zero Z gauge error: ${e.message}`));
+});
+
+document.getElementById('btn-set-ref-spot')!.addEventListener('click', () => {
+  const gauge = Math.max(0, valNum('zero-gauge-mm', 1.0));
+  savedRefSpot = {
+    mposX: lastMPos.x,
+    mposY: lastMPos.y,
+    mposZ: lastMPos.z,
+    gaugeMm: gauge,
+  };
+  try { localStorage.setItem('cnc_tool_ref_spot', JSON.stringify(savedRefSpot)); } catch {}
+  updateRefSpotUI();
+  log(`Saved Reference Spot at MPos (${savedRefSpot.mposX.toFixed(2)}, ${savedRefSpot.mposY.toFixed(2)}, Z:${savedRefSpot.mposZ.toFixed(3)})`);
 });
 
 // Continuous hold-to-jog (>180ms) & single-step tap (<180ms)
@@ -1654,6 +1783,96 @@ document.getElementById('btn-m6-abort')!.addEventListener('click', async () => {
   updateControlStates();
 });
 
+document.querySelectorAll<HTMLButtonElement>('.m6-step-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.m6-step-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    m6JogStep = parseFloat(btn.dataset.m6Step || '1') || 1;
+  });
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-m6-jog]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    const [dx, dy, dz] = btn.dataset.m6Jog!.split(',').map((v) => parseFloat(v) * m6JogStep);
+    postJSON('/api/machine/jog', { sessionId, dx, dy, dz, feed: 1200 }).catch((e) => {
+      document.getElementById('m6-modal-msg')!.textContent = `Jog error: ${e.message}`;
+    });
+  });
+});
+
+document.getElementById('btn-m6-lift')!.addEventListener('click', () => {
+  postJSON('/api/machine/jog', { sessionId, dx: 0, dy: 0, dz: 25, feed: 1200 }).catch((e) => {
+    document.getElementById('m6-modal-msg')!.textContent = `Lift error: ${e.message}`;
+  });
+});
+
+document.getElementById('btn-m6-gauge')!.addEventListener('click', async () => {
+  const gauge = Math.max(0, valNum('m6-gauge', 1.0));
+  const spindleRpm = valNum('m6-rpm', 14000);
+  const safeZ = activeProfile?.safeZ ?? 15;
+  const newZ0MPos = lastMPos.z - gauge;
+  const deltaStr = refStockMPosZ !== null
+    ? ` (Bit ΔZ: ${(newZ0MPos - refStockMPosZ) >= 0 ? '+' : ''}${(newZ0MPos - refStockMPosZ).toFixed(3)}mm)`
+    : '';
+  document.getElementById('m6-modal-msg')!.textContent = `Setting Z=${gauge.toFixed(3)}mm, retracting to SafeZ, returning to XY...`;
+  try {
+    await postJSON('/api/machine/toolchange/manual', {
+      sessionId,
+      newWorkZ: gauge,
+      safeZ,
+      savedXY: m6SavedXY,
+      spindleRpm,
+    });
+    refStockMPosZ = newZ0MPos;
+    waitingToolChange = false;
+    m6Modal.classList.remove('open');
+    updateControlStates();
+    log(`Set Z=${gauge.toFixed(3)}mm${deltaStr} and resumed M6 job`);
+  } catch (e) {
+    document.getElementById('m6-modal-msg')!.textContent = `Resume failed: ${(e as Error).message}`;
+  }
+});
+
+document.getElementById('btn-m6-goto-ref')!.addEventListener('click', async () => {
+  if (!savedRefSpot) return;
+  const safeZ = activeProfile?.safeZ ?? 15;
+  document.getElementById('m6-modal-msg')!.textContent = 'Moving to saved Reference Spot...';
+  try {
+    await sendMDI(`G90 G0 Z${safeZ.toFixed(3)}`);
+    await sendMDI(`G53 G0 X${savedRefSpot.mposX.toFixed(3)} Y${savedRefSpot.mposY.toFixed(3)}`);
+    document.getElementById('m6-modal-msg')!.textContent = 'At Ref Spot. Jog Z down to touch feeler gauge, then click "Apply Ref Offset & Resume".';
+  } catch (e) {
+    document.getElementById('m6-modal-msg')!.textContent = `Move failed: ${(e as Error).message}`;
+  }
+});
+
+document.getElementById('btn-m6-ref-offset')!.addEventListener('click', async () => {
+  if (!savedRefSpot) return;
+  const spindleRpm = valNum('m6-rpm', 14000);
+  const safeZ = activeProfile?.safeZ ?? 15;
+  const deltaZ = lastMPos.z - savedRefSpot.mposZ;
+  const newWorkZ = lastWPos.z - deltaZ;
+  document.getElementById('m6-modal-msg')!.textContent = `Applying Bit ΔZ ${deltaZ >= 0 ? '+' : ''}${deltaZ.toFixed(3)}mm and resuming...`;
+  try {
+    await postJSON('/api/machine/toolchange/manual', {
+      sessionId,
+      newWorkZ,
+      safeZ,
+      savedXY: m6SavedXY,
+      spindleRpm,
+    });
+    savedRefSpot.mposZ = lastMPos.z;
+    try { localStorage.setItem('cnc_tool_ref_spot', JSON.stringify(savedRefSpot)); } catch {}
+    updateRefSpotUI();
+    waitingToolChange = false;
+    m6Modal.classList.remove('open');
+    updateControlStates();
+    log(`Applied bit length offset ΔZ=${deltaZ >= 0 ? '+' : ''}${deltaZ.toFixed(3)}mm and resumed M6 job`);
+  } catch (e) {
+    document.getElementById('m6-modal-msg')!.textContent = `Apply offset failed: ${(e as Error).message}`;
+  }
+});
+
 let wsEndpoint = '';
 
 function connectWS(): void {
@@ -1685,6 +1904,7 @@ function connectWS(): void {
       document.getElementById('dro-z')!.textContent = z.toFixed(3);
       document.getElementById('dro-a')!.textContent = a.toFixed(3);
       runViewport.setSpindlePosition(x, y, z);
+      updateM6LiveReadout();
 
       const pins = String(data.state.pins || '');
       document.getElementById('pin-x')?.classList.toggle('active', pins.includes('X'));
@@ -1730,10 +1950,13 @@ function connectWS(): void {
       waitingToolChange = true;
       m6SavedXY = { x: lastWPos.x, y: lastWPos.y, z: lastWPos.z };
       setVal('m6-plate', activeProfile?.probePlateThickness ?? 12.7);
+      setM6Method(activeProfile?.zeroMethod === 'feeler-gauge' ? 'gauge' : 'probe');
       document.getElementById('m6-modal-desc')!.textContent =
         `Tool T${data.toolNumber} requested at (X=${m6SavedXY.x.toFixed(2)}, Y=${m6SavedXY.y.toFixed(2)}). Swap the bit, then choose how to continue:`;
       document.getElementById('m6-modal-msg')!.textContent = '';
       m6Modal.classList.add('open');
+      updateRefSpotUI();
+      updateM6LiveReadout();
       updateControlStates();
       log(`⚠ Tool Change (M6): Install T${data.toolNumber}, re-zero if needed, and resume.`);
     }
@@ -1792,6 +2015,7 @@ interface MachineProfile {
   safeZ: number;
   maxFeedMmPerMin: number;
   probePlateThickness: number;
+  zeroMethod?: 'probe' | 'feeler-gauge';
   limits: {
     enabled: boolean;
     min: Axes;
@@ -1866,6 +2090,11 @@ function applyProfile(p: MachineProfile): void {
   if (!simInUse) {
     parseAndSimulate(false);
   }
+  const usesGauge = p.zeroMethod === 'feeler-gauge';
+  const gaugeCard = document.getElementById('gauge-zero-card');
+  if (gaugeCard) gaugeCard.style.display = usesGauge ? 'flex' : 'none';
+  const probeBtn = document.getElementById('btn-probe-z');
+  if (probeBtn) probeBtn.style.display = usesGauge ? 'none' : 'inline-flex';
   updateControlStates();
 }
 
@@ -1960,6 +2189,7 @@ function openMachineModal(p: MachineProfile | null): void {
   setVal('cfg-m-axes', p?.axesCount ?? 3);
   setVal('cfg-m-safez', p?.safeZ ?? 15);
   setVal('cfg-m-maxfeed', p?.maxFeedMmPerMin ?? 3000);
+  setVal('cfg-m-zero-method', p?.zeroMethod === 'feeler-gauge' ? 'feeler-gauge' : 'probe');
   setVal('cfg-m-probe', p?.probePlateThickness ?? 12.7);
   (document.getElementById('cfg-m-limits-en') as HTMLInputElement).checked = p?.limits?.enabled ?? true;
   setVal('cfg-m-minx', p?.limits?.min?.x ?? 0);
@@ -2060,6 +2290,7 @@ document.getElementById('cfg-machine-save')!.addEventListener('click', async () 
     axesCount: Math.max(3, Math.min(6, Math.round(valNum('cfg-m-axes', 3)))),
     safeZ: valNum('cfg-m-safez', 15),
     maxFeedMmPerMin: valNum('cfg-m-maxfeed', 3000),
+    zeroMethod: (document.getElementById('cfg-m-zero-method') as HTMLSelectElement).value === 'feeler-gauge' ? 'feeler-gauge' : 'probe',
     probePlateThickness: valNum('cfg-m-probe', 12.7),
     limits: {
       enabled: (document.getElementById('cfg-m-limits-en') as HTMLInputElement).checked,

@@ -340,6 +340,18 @@ export function renderAppShell(app: HTMLElement): void {
           <div class="dro-row"><span class="dro-axis">Z</span><span id="dro-z" class="dro-val">0.000</span><button class="btn btn-zero" data-zero-axis="Z">0</button></div>
           <div class="dro-row"><span class="dro-axis">A</span><span id="dro-a" class="dro-val">0.000</span><button class="btn btn-zero" data-zero-axis="A">0</button></div>
           <button id="btn-go-xy-zero" class="btn btn-primary">Go to XY Zero (Safe Z)</button>
+          <div id="gauge-zero-card" style="display:flex; flex-direction:column; gap:6px; padding:8px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border);">
+            <div style="display:flex; gap:6px; align-items:flex-end;">
+              <label class="cfg-field" style="flex:1;">Feeler Gauge (mm)
+                <input id="zero-gauge-mm" type="number" step="0.1" min="0" value="1.0" />
+              </label>
+              <button id="btn-zero-z-gauge" class="btn btn-primary" style="flex:1;" title="Set current bit tip as Z = Gauge thickness">Set Z = Gauge</button>
+            </div>
+            <div style="display:flex; gap:6px; align-items:center;">
+              <button id="btn-set-ref-spot" class="btn btn-icon" style="flex:1;" title="Save current XY & Z as fixed reference spot for tool changes">Save Ref Spot</button>
+              <span id="ref-spot-status" style="font-size:11px; color:var(--text-muted); flex:1; text-align:right;">No ref spot</span>
+            </div>
+          </div>
           <div class="pin-row">
             <span style="color:var(--text-muted);">Pins:</span>
             <span id="pin-x" class="pin-badge">X</span>
@@ -542,9 +554,9 @@ export function renderAppShell(app: HTMLElement): void {
             Status: <span id="machine-status" class="status-Disconnected">Disconnected</span>
           </div>
           <div class="run-safety">
-            <button id="btn-hold" class="btn btn-hold">PAUSE (!)</button>
-            <button id="btn-resume" class="btn btn-resume">RESUME (~)</button>
-            <button id="btn-stop" class="btn btn-stop">STOP (0x18)</button>
+            <button id="btn-hold" class="btn btn-hold" title="Feed Hold: pause motion immediately (!)">PAUSE (!)</button>
+            <button id="btn-resume" class="btn btn-resume" title="Cycle Start: resume from feed hold (~)">RESUME (~)</button>
+            <button id="btn-stop" class="btn btn-stop" title="Soft Reset: abort motion &amp; clear queue (Ctrl+X / 0x18)">STOP (0x18)</button>
           </div>
           <div style="display:flex; flex-direction:column; gap:4px; font-size:12px;">
             <div style="display:flex; justify-content:space-between;">
@@ -554,32 +566,39 @@ export function renderAppShell(app: HTMLElement): void {
             <progress id="run-progress-bar" max="100" value="0" style="width:100%; height:10px;"></progress>
           </div>
           <strong>Jog Pad</strong>
-          <div class="jog-grid">
-            <button class="btn" data-jog="-1,1,0">↖</button>
-            <button class="btn" data-jog="0,1,0">Y+</button>
-            <button class="btn" data-jog="0,0,1">Z+</button>
-            <button class="btn" data-jog="-1,0,0">X-</button>
-            <button class="btn" id="btn-poll">?</button>
-            <button class="btn" data-jog="1,0,0">X+</button>
-            <button class="btn" data-jog="-1,-1,0">↙</button>
-            <button class="btn" data-jog="0,-1,0">Y-</button>
-            <button class="btn" data-jog="0,0,-1">Z-</button>
+          <div class="jog-cluster">
+            <div class="jog-grid">
+              <button class="btn" data-jog="-1,1,0" title="Jog X- Y+">↖</button>
+              <button class="btn" data-jog="0,1,0" title="Jog Y+">Y+</button>
+              <button class="btn" data-jog="1,1,0" title="Jog X+ Y+">↗</button>
+              <button class="btn" data-jog="-1,0,0" title="Jog X-">X-</button>
+              <button class="btn" id="btn-jog-xy0" title="Go to XY Zero (Safe Z)">XY0</button>
+              <button class="btn" data-jog="1,0,0" title="Jog X+">X+</button>
+              <button class="btn" data-jog="-1,-1,0" title="Jog X- Y-">↙</button>
+              <button class="btn" data-jog="0,-1,0" title="Jog Y-">Y-</button>
+              <button class="btn" data-jog="1,-1,0" title="Jog X+ Y-">↘</button>
+            </div>
+            <div class="jog-z-col">
+              <button class="btn" data-jog="0,0,1" title="Jog Z+">Z+</button>
+              <button class="btn" id="btn-poll" title="Query Machine Status (?)">?</button>
+              <button class="btn" data-jog="0,0,-1" title="Jog Z-">Z-</button>
+            </div>
           </div>
           <div style="display:flex; gap:6px; align-items:center;">
-            <button class="btn" data-jog-a="-1" style="flex:1;">A- (15°)</button>
-            <button class="btn" data-jog-a="1" style="flex:1;">A+ (15°)</button>
+            <button class="btn" data-jog-a="-1" style="flex:1;" title="Jog 4th-axis rotary chuck -15°">A- (15°)</button>
+            <button class="btn" data-jog-a="1" style="flex:1;" title="Jog 4th-axis rotary chuck +15°">A+ (15°)</button>
             <label style="display:inline-flex; align-items:center; gap:4px; font-size:11px; cursor:pointer; width:auto;" title="Poll USB/Bluetooth Gamepad for XYZA Jogging">
               <input id="chk-gamepad" type="checkbox" style="width:auto;" /> Gamepad
             </label>
           </div>
           <div class="step-row">
-            <button class="btn step-btn" data-step="0.1">0.1 mm</button>
-            <button class="btn step-btn active" data-step="1">1 mm</button>
-            <button class="btn step-btn" data-step="10">10 mm</button>
+            <button class="btn step-btn" data-step="0.1" title="Set jog step to 0.1 mm">0.1 mm</button>
+            <button class="btn step-btn active" data-step="1" title="Set jog step to 1 mm">1 mm</button>
+            <button class="btn step-btn" data-step="10" title="Set jog step to 10 mm">10 mm</button>
           </div>
           <div style="display:flex; gap:8px;">
-            <button id="btn-probe-z" class="btn" style="flex:1;">Probe…</button>
-            <button id="btn-resume-m6" class="btn" style="flex:1;">Resume M6</button>
+            <button id="btn-probe-z" class="btn" style="flex:1;" title="Open G38.2 touch-plate / corner / bore probing dialog">Probe…</button>
+            <button id="btn-resume-m6" class="btn" style="flex:1;" title="Resume stream paused at an M6 tool change">Resume M6</button>
             <button id="btn-sd-list" class="btn" title="Query grblHAL SD Card Files ($F)">SD ($F)</button>
           </div>
   
@@ -588,25 +607,25 @@ export function renderAppShell(app: HTMLElement): void {
           <div class="ov-row">
             <span>Feed</span>
             <div style="display:flex; gap:4px; align-items:center;">
-              <button class="btn" data-ov="feed-10">-10%</button>
-              <button class="btn" data-ov="feed-reset"><span id="ov-feed" class="ov-val">100%</span></button>
-              <button class="btn" data-ov="feed+10">+10%</button>
+              <button class="btn" data-ov="feed-10" title="Decrease feed rate override by 10%">-10%</button>
+              <button class="btn" data-ov="feed-reset" title="Reset feed rate override to 100%"><span id="ov-feed" class="ov-val">100%</span></button>
+              <button class="btn" data-ov="feed+10" title="Increase feed rate override by 10%">+10%</button>
             </div>
           </div>
           <div class="ov-row">
             <span>Rapid</span>
             <div style="display:flex; gap:4px; align-items:center;">
-              <button class="btn" data-ov="rapid-25">25%</button>
-              <button class="btn" data-ov="rapid-50">50%</button>
-              <button class="btn" data-ov="rapid-100"><span id="ov-rapid" class="ov-val">100%</span></button>
+              <button class="btn" data-ov="rapid-25" title="Set rapid speed override to 25%">25%</button>
+              <button class="btn" data-ov="rapid-50" title="Set rapid speed override to 50%">50%</button>
+              <button class="btn" data-ov="rapid-100" title="Reset rapid speed override to 100%"><span id="ov-rapid" class="ov-val">100%</span></button>
             </div>
           </div>
           <div class="ov-row">
             <span>Spindle</span>
             <div style="display:flex; gap:4px; align-items:center;">
-              <button class="btn" data-ov="spindle-10">-10%</button>
-              <button class="btn" data-ov="spindle-reset"><span id="ov-spindle" class="ov-val">100%</span></button>
-              <button class="btn" data-ov="spindle+10">+10%</button>
+              <button class="btn" data-ov="spindle-10" title="Decrease spindle speed override by 10%">-10%</button>
+              <button class="btn" data-ov="spindle-reset" title="Reset spindle speed override to 100%"><span id="ov-spindle" class="ov-val">100%</span></button>
+              <button class="btn" data-ov="spindle+10" title="Increase spindle speed override by 10%">+10%</button>
             </div>
           </div>
   
@@ -614,19 +633,19 @@ export function renderAppShell(app: HTMLElement): void {
           <strong>Spindle &amp; Coolant</strong>
           <div style="display:flex; gap:6px; align-items:center;">
             <input id="manual-rpm" type="number" step="500" min="0" value="12000" title="Spindle RPM" style="width:90px;" />
-            <button id="btn-spindle-on" class="btn btn-icon" style="flex:1; justify-content:center;">M3 On</button>
-            <button id="btn-spindle-off" class="btn btn-icon" style="flex:1; justify-content:center;">M5 Off</button>
+            <button id="btn-spindle-on" class="btn btn-icon" style="flex:1; justify-content:center;" title="Start spindle clockwise at entered RPM (M3)">M3 On</button>
+            <button id="btn-spindle-off" class="btn btn-icon" style="flex:1; justify-content:center;" title="Stop spindle (M5)">M5 Off</button>
           </div>
           <div style="display:flex; gap:6px;">
-            <button id="btn-coolant-mist" class="btn btn-icon" style="flex:1; justify-content:center;">M7 Mist</button>
-            <button id="btn-coolant-flood" class="btn btn-icon" style="flex:1; justify-content:center;">M8 Flood</button>
-            <button id="btn-coolant-off" class="btn btn-icon" style="flex:1; justify-content:center;">M9 Off</button>
+            <button id="btn-coolant-mist" class="btn btn-icon" style="flex:1; justify-content:center;" title="Enable mist coolant / air blast (M7)">M7 Mist</button>
+            <button id="btn-coolant-flood" class="btn btn-icon" style="flex:1; justify-content:center;" title="Enable flood coolant (M8)">M8 Flood</button>
+            <button id="btn-coolant-off" class="btn btn-icon" style="flex:1; justify-content:center;" title="Turn off all coolant (M9)">M9 Off</button>
           </div>
   
           <hr style="border-color:var(--border); width:100%; margin:2px 0;">
           <div style="display:flex; justify-content:space-between; align-items:center;">
             <strong>Macros</strong>
-            <button id="btn-macro-new" class="btn btn-icon">+ Macro</button>
+            <button id="btn-macro-new" class="btn btn-icon" title="Create a new custom G-code macro">+ Macro</button>
           </div>
           <div id="macro-list" class="macro-grid"></div>
         </div>
@@ -635,7 +654,7 @@ export function renderAppShell(app: HTMLElement): void {
         <div id="console-log" class="console-log" data-modes="design sim run" style="flex:1; min-height:110px;"></div>
         <div data-modes="run" style="display:flex; gap:6px;">
           <input id="mdi-input" placeholder="MDI command (e.g. G0 X10 Y10, $X, $H)" spellcheck="false" />
-          <button id="btn-mdi-send" class="btn btn-primary btn-icon">Send</button>
+          <button id="btn-mdi-send" class="btn btn-primary btn-icon" title="Send manual G-code / GRBL command (Enter)">Send</button>
         </div>
       </div>
     </div>
@@ -666,24 +685,66 @@ export function renderAppShell(app: HTMLElement): void {
   
     <!-- GUIDED M6 TOOL CHANGE MODAL -->
     <div id="m6-modal" class="modal-backdrop">
-      <div class="modal-card" style="width:min(480px,100%);">
+      <div class="modal-card" style="width:min(540px,100%);">
         <div class="modal-header">
           <strong id="m6-modal-title">Tool Change Requested (M6)</strong>
           <button id="m6-modal-close" class="btn btn-icon">✕</button>
         </div>
         <div class="modal-body" style="min-height:auto;">
-          <div id="m6-modal-desc" style="font-size:13px;">Install the requested tool, then choose how to continue:</div>
-          <div class="cfg-grid-2">
-            <label class="cfg-field">Touch Plate (mm) <input id="m6-plate" type="number" step="0.1" value="12.7" /></label>
-            <label class="cfg-field">Resume Spindle RPM <input id="m6-rpm" type="number" step="500" value="14000" /></label>
+          <div id="m6-modal-desc" style="font-size:13px;">Install the requested tool, then choose how to zero the new bit:</div>
+          <div class="wiz-tabs">
+            <button type="button" class="btn btn-icon m6-method-tab active" data-m6-method="gauge">Stock Top (Gauge)</button>
+            <button type="button" class="btn btn-icon m6-method-tab" data-m6-method="ref">Saved Ref Spot</button>
+            <button type="button" class="btn btn-icon m6-method-tab" data-m6-method="probe">Touch Plate (Probe)</button>
+          </div>
+          <div id="m6-method-hint" style="font-size:12px; color:var(--text-secondary);">
+            1. Lift Z &amp; swap bit. 2. Jog bit down onto your feeler gauge on an uncut part of the stock. 3. Click Set Z = Gauge &amp; Resume.
+          </div>
+          <div style="display:flex; justify-content:space-between; gap:8px; padding:6px 10px; border-radius:6px; background:var(--bg-input); border:1px solid var(--border); font-size:12px;">
+            <span>WPos Z: <strong id="m6-wpos-z">0.000</strong></span>
+            <span>MPos Z: <strong id="m6-mpos-z">0.000</strong></span>
+            <span>Bit ΔZ: <strong id="m6-delta-z">—</strong></span>
+          </div>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <div class="jog-cluster" style="flex:1; min-width:220px;">
+              <div class="jog-grid">
+                <button class="btn" data-m6-jog="-1,1,0" title="Jog X- Y+">↖</button>
+                <button class="btn" data-m6-jog="0,1,0" title="Jog Y+">Y+</button>
+                <button class="btn" data-m6-jog="1,1,0" title="Jog X+ Y+">↗</button>
+                <button class="btn" data-m6-jog="-1,0,0" title="Jog X-">X-</button>
+                <button class="btn" id="btn-m6-lift" title="Lift Z +25mm for tool swap">Z+25</button>
+                <button class="btn" data-m6-jog="1,0,0" title="Jog X+">X+</button>
+                <button class="btn" data-m6-jog="-1,-1,0" title="Jog X- Y-">↙</button>
+                <button class="btn" data-m6-jog="0,-1,0" title="Jog Y-">Y-</button>
+                <button class="btn" data-m6-jog="1,-1,0" title="Jog X+ Y-">↘</button>
+              </div>
+              <div class="jog-z-col">
+                <button class="btn" data-m6-jog="0,0,1" title="Jog Z+">Z+</button>
+                <div style="flex:1;"></div>
+                <button class="btn" data-m6-jog="0,0,-1" title="Jog Z-">Z-</button>
+              </div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px; flex:1; min-width:170px;">
+              <div class="step-row">
+                <button class="btn m6-step-btn" data-m6-step="0.1">0.1</button>
+                <button class="btn m6-step-btn active" data-m6-step="1">1</button>
+                <button class="btn m6-step-btn" data-m6-step="10">10</button>
+              </div>
+              <label id="m6-gauge-wrap" class="cfg-field">Feeler Gauge (mm) <input id="m6-gauge" type="number" step="0.1" min="0" value="1.0" /></label>
+              <label id="m6-plate-wrap" class="cfg-field" style="display:none;">Touch Plate (mm) <input id="m6-plate" type="number" step="0.1" value="12.7" /></label>
+              <button id="btn-m6-goto-ref" class="btn" style="display:none;" title="Move to saved Reference Spot at Safe Z">Go to Ref Spot</button>
+              <label class="cfg-field">Resume Spindle RPM <input id="m6-rpm" type="number" step="500" value="14000" /></label>
+            </div>
           </div>
           <div id="m6-modal-msg" style="font-size:12px; color:var(--text-muted);"></div>
         </div>
-        <div class="modal-footer" style="justify-content:space-between;">
+        <div class="modal-footer" style="justify-content:space-between; flex-wrap:wrap;">
           <button id="btn-m6-abort" class="btn btn-stop">Abort (0x18)</button>
           <div style="display:flex; gap:8px;">
-            <button id="btn-m6-rezero" class="btn btn-primary">Probe Z &amp; Resume</button>
-            <button id="btn-m6-simple" class="btn btn-resume">Resume Now</button>
+            <button id="btn-m6-simple" class="btn" title="Resume without changing Z zero">Resume Without Re-Zero</button>
+            <button id="btn-m6-gauge" class="btn btn-resume">Set Z = Gauge &amp; Resume</button>
+            <button id="btn-m6-ref-offset" class="btn btn-resume" style="display:none;" title="Compute bit length difference from Ref Spot &amp; resume">Apply Offset &amp; Resume</button>
+            <button id="btn-m6-rezero" class="btn btn-resume" style="display:none;">Probe Z &amp; Resume</button>
           </div>
         </div>
       </div>
@@ -906,9 +967,17 @@ export function renderAppShell(app: HTMLElement): void {
               </label>
               <label class="cfg-field">Axes Count <input id="cfg-m-axes" type="number" min="3" max="6" value="3" /></label>
             </div>
-            <div class="cfg-grid-3">
+            <div class="cfg-grid-2">
               <label class="cfg-field">Safe Z (mm) <input id="cfg-m-safez" type="number" step="1" /></label>
               <label class="cfg-field">Max Feed (mm/min) <input id="cfg-m-maxfeed" type="number" step="100" /></label>
+            </div>
+            <div class="cfg-grid-2">
+              <label class="cfg-field">Z Zero / Tool Change Method
+                <select id="cfg-m-zero-method">
+                  <option value="probe">Touch Plate / Z Probe</option>
+                  <option value="feeler-gauge">Manual Feeler Gauge</option>
+                </select>
+              </label>
               <label class="cfg-field">Probe Plate (mm) <input id="cfg-m-probe" type="number" step="0.1" /></label>
             </div>
             <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">

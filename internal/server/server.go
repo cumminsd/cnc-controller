@@ -180,6 +180,7 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("POST /api/machine/go-xy-zero", s.handleGoXYZero)
 	s.mux.HandleFunc("POST /api/machine/toolchange/resume", s.handleResumeToolChange)
 	s.mux.HandleFunc("POST /api/machine/toolchange/rezero", s.handleReZeroToolChange)
+	s.mux.HandleFunc("POST /api/machine/toolchange/manual", s.handleManualToolChange)
 	s.mux.HandleFunc("POST /api/machine/mdi", s.handleMDI)
 	s.mux.HandleFunc("POST /api/machine/stream", s.handleStream)
 	s.mux.HandleFunc("GET /api/machine/settings", s.handleGetMachineSettings)

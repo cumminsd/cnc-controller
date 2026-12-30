@@ -218,8 +218,9 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
 .pin-badge.active { background: #d97706; border-color: #f59e0b; color: #fff; }
 
 .ov-row { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: 12px; }
-.ov-row .btn { min-height: 26px; padding: 2px 8px; font-size: 11px; }
-.ov-val { font-family: ui-monospace, monospace; font-weight: 700; min-width: 40px; text-align: center; }
+.ov-row > div { display: grid !important; grid-template-columns: repeat(3, 50px); gap: 4px; }
+.ov-row .btn { min-height: 26px; padding: 2px 4px; font-size: 11px; width: 100%; text-align: center; }
+.ov-val { font-family: ui-monospace, monospace; font-weight: 700; text-align: center; }
 
 .macro-grid { display: flex; flex-wrap: wrap; gap: 6px; }
 .macro-grid .btn { min-height: 28px; padding: 4px 10px; font-size: 12px; }
@@ -233,10 +234,14 @@ html, body { margin: 0; height: 100%; background: var(--bg-app); color: var(--te
   border: 1px solid var(--border); padding: 6px 10px; border-radius: 6px; font-size: 12px; pointer-events: none;
 }
 
-.jog-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.jog-cluster { display: flex; gap: 8px; align-items: stretch; }
+.jog-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; flex: 1; }
+.jog-grid .btn, .jog-z-col .btn { padding: 6px 4px; min-height: 36px; }
+.jog-z-col { display: flex; flex-direction: column; gap: 6px; width: 54px; flex-shrink: 0; }
+.jog-z-col .btn { flex: 1; }
 .step-row { display: flex; gap: 6px; }
-.step-btn { flex: 1; min-height: 40px; padding: 6px; }
-.step-btn.active { background: var(--accent); border-color: var(--accent-border); color: #fff; }
+.step-btn, .m6-step-btn { flex: 1; min-height: 40px; padding: 6px; }
+.step-btn.active, .m6-step-btn.active { background: var(--accent); border-color: var(--accent-border); color: #fff; }
 
 .console-log {
   background: var(--bg-input); border: 1px solid var(--border); border-radius: 6px;

@@ -23,6 +23,7 @@ type MachineProfile struct {
 	SafeZ               float64              `json:"safeZ"`
 	MaxFeedMMMin        float64              `json:"maxFeedMmPerMin"`
 	ProbePlateThickness float64              `json:"probePlateThickness"`
+	ZeroMethod          string               `json:"zeroMethod,omitempty"` // "probe" (default) or "feeler-gauge"
 	TLSPosition         machine.Axes         `json:"tlsPosition"`
 }
 
